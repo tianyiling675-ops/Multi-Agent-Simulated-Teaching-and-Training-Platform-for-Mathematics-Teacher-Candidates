@@ -36,12 +36,42 @@ function validElement(value: unknown): value is PPTElement {
     case 'line':
       return [e.start, e.end].every((p) => Array.isArray(p) && p.length === 2 && p.every(finite));
     case 'chart':
-      return !!e.data && typeof e.data === 'object' && typeof e.chartType === 'string';
+      if (!e.data || typeof e.data !== 'object') return false;
+      const chart = e.data as Record<string, unknown>;
+      const strings = (v: unknown) => Array.isArray(v) && v.every((s) => typeof s === 'string');
+      return (
+        ['bar', 'column', 'line', 'pie', 'ring', 'area', 'radar', 'scatter'].includes(
+          String(e.chartType),
+        ) &&
+        strings(chart.labels) &&
+        strings(chart.legends) &&
+        strings(e.themeColors) &&
+        Array.isArray(chart.series) &&
+        chart.series.every(
+          (row) =>
+            Array.isArray(row) && row.every((n) => typeof n === 'number' && Number.isFinite(n)),
+        )
+      );
     case 'table':
       return (
         Array.isArray(e.data) &&
-        e.data.every((row) => Array.isArray(row)) &&
-        Array.isArray(e.colWidths)
+        e.data.every(
+          (row) =>
+            Array.isArray(row) &&
+            row.every(
+              (cell) =>
+                cell &&
+                typeof cell === 'object' &&
+                typeof cell.text === 'string' &&
+                typeof cell.id === 'string' &&
+                Number.isInteger(cell.colspan) &&
+                cell.colspan > 0 &&
+                Number.isInteger(cell.rowspan) &&
+                cell.rowspan > 0,
+            ),
+        ) &&
+        Array.isArray(e.colWidths) &&
+        e.colWidths.every(finite)
       );
     case 'code':
       return (
@@ -124,9 +154,11 @@ export interface StudentTurn {
   status: 'generating' | 'proposed' | 'delivered' | 'cancelled' | 'failed';
   reaction?: StudentReaction;
   committedLength: number;
+  streamedSentences?: number;
   createdAt: string;
 }
 export interface ClassroomRun {
+  display?: import('./playback').DisplayState & { seq: number };
   pageId: string | null;
   boardOpen: boolean;
   board: Slide;
@@ -134,11 +166,91 @@ export interface ClassroomRun {
   activeStudentId: string | null;
   studentStates: Record<string, StudentConceptState[]>;
   turns: Record<string, StudentTurn>;
-  voiceCall?: { triggerId: string; id?: string };
+  voiceRoom?: ClassroomVoiceRoom;
+  voiceCall?: {
+    triggerId: string;
+    id?: string;
+    floorEpoch?: number;
+    inputId?: string;
+    blockedInputId?: string;
+    lastSpokenAt?: number;
+    intent?: {
+      kind: 'question' | 'answer';
+      id: string;
+      reason: string;
+      evidenceIds: string[];
+      sourceSeq: number;
+      expiresAt: number;
+    };
+    output?: { id: string; epoch: number; expiresAt: number };
+  };
+}
+export type VoiceStudentPhase = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error';
+export interface StudentSpeechIntent {
+  id: string;
+  status: 'tentative' | 'waiting' | 'resolved' | 'withdrawn';
+  kind: 'question' | 'answer';
+  reason: string;
+  evidenceIds: string[];
+  inputId: string;
+  revision: number;
+  contextVersion: number;
+  expiresAt: number;
+  opportunity?: 'wait' | 'brief_question';
+  asked?: boolean;
+  privatePreview?: boolean;
+}
+export interface ClassroomVoiceRoom {
+  id: string;
+  epoch: number;
+  claimed: boolean;
+  participation: 'reactive' | 'proactive';
+  contentVersion: number;
+  floorEpoch: number;
+  capabilities?: { recoverablePlayback: boolean; segmentedInput: boolean };
+  intervention?: {
+    id: string;
+    inputId: string;
+    responseId: string;
+    epoch: number;
+    revision: number;
+    status: 'pending' | 'acknowledgement' | 'interrupt';
+    expiresAt: number;
+  };
+  inputId?: string;
+  draft?: {
+    inputId: string;
+    revision: number;
+    confirmed: string;
+    tentative: string;
+    stopped: boolean;
+    final: boolean;
+  };
+  thoughts?: Record<string, StudentSpeechIntent>;
+  questionRevision?: number;
+  observationErrors?: Record<string, string>;
+  blocked?: boolean;
+  selectedStudentId?: string;
+  calledStudentId?: string;
+  lastSpokenAt?: number;
+  students: Record<string, { phase: VoiceStudentPhase; heardSeq: number; lastSpokenAt?: number }>;
+  output?: {
+    id: string;
+    studentId: string;
+    epoch: number;
+    version: number;
+    expiresAt: number;
+    draftRevision?: number;
+    intentId?: string;
+    overlap?: boolean;
+    resumedAfter?: string;
+  };
+  // Short ledger lets delayed playback receipts survive a floor switch.
+  outputs: Record<string, { studentId: string; epoch: number; intentId?: string }>;
 }
 export type ClassroomView = Pick<
   ClassroomRun,
-  'pageId' | 'boardOpen' | 'board' | 'hands' | 'activeStudentId'
+  'pageId' | 'boardOpen' | 'board' | 'hands' | 'activeStudentId' | 'display'
 >;
 export function emptyClassroom(): ClassroomRun {
   return {
@@ -154,6 +266,7 @@ export function emptyClassroom(): ClassroomRun {
 export function publicClassroom(run: ClassroomRun): ClassroomView {
   return {
     pageId: run.pageId,
+    ...(run.display ? { display: run.display } : {}),
     boardOpen: run.boardOpen,
     board: run.board,
     hands: run.hands,

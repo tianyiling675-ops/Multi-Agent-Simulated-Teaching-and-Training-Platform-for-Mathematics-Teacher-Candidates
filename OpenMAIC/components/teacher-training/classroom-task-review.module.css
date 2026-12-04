@@ -1,0 +1,230 @@
+.panel {
+  margin-block: 24px;
+  padding: 24px;
+  border: 1px solid var(--line, #dce3d8);
+  border-radius: 8px;
+  background: var(--surface, #fafbf7);
+  color: var(--ink, #29483b);
+  min-width: 0;
+}
+.header {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  align-items: start;
+  margin-bottom: 24px;
+}
+.header h3 {
+  margin: 5px 0 8px;
+  font-size: 18px;
+}
+.header p,
+.notice,
+.caption {
+  font-size: 12px;
+  color: var(--muted, #637566);
+  line-height: 1.8;
+}
+.header .eyebrow {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: #6b856d;
+}
+.tasks {
+  display: grid;
+  gap: 18px;
+  margin-block: 18px;
+}
+.task {
+  border-top: 1px solid var(--line, #dce3d8);
+  padding-top: 22px;
+  min-width: 0;
+}
+.taskHeading {
+  display: flex;
+  gap: 16px;
+  align-items: start;
+}
+.number {
+  color: #8a9d84;
+  font-family: var(--font-serif, serif);
+  font-size: 30px;
+  line-height: 1.2;
+}
+.taskHeading h4 {
+  margin: 8px 0;
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.taskHeading small,
+.tag {
+  color: #637566;
+  font-size: 11px;
+}
+.tag {
+  border-bottom: 1px solid #bacab7;
+  padding-bottom: 4px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-block: 20px;
+  background: #f0f3eb;
+}
+.metrics > div {
+  padding: 14px;
+  display: grid;
+  gap: 6px;
+  border-left: 1px solid #dce3d8;
+}
+.metrics > div:first-child {
+  border-left: 0;
+}
+.metrics strong {
+  font-size: 22px;
+  font-weight: 500;
+}
+.metrics span {
+  font-size: 11px;
+  color: #637566;
+}
+.assignments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 12px;
+  line-height: 1.8;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 12px;
+}
+.buttons button {
+  font-size: 12px;
+}
+.responses {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+}
+.responses li {
+  border-top: 1px dashed #dce3d8;
+  padding: 13px 0 0;
+}
+.responses li > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+}
+.responses li span {
+  color: #637566;
+}
+.editor {
+  display: grid;
+  gap: 14px;
+  margin-block: 18px;
+  padding: 18px;
+  background: #f0f3eb;
+  border: 1px solid #c9d6c5;
+  border-radius: 6px;
+}
+.editor p {
+  font-size: 12px;
+  line-height: 1.8;
+}
+.editor label {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.editor textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+.editor select,
+.editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.editor fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+.editor legend {
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+.editor blockquote {
+  margin: 0;
+  padding-left: 14px;
+  border-left: 2px solid #8eae97;
+  font-size: 12px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.history {
+  margin-top: 22px;
+  border-top: 1px solid #dce3d8;
+  padding-top: 16px;
+  font-size: 12px;
+}
+.history summary {
+  cursor: pointer;
+}
+.history ol {
+  max-height: 260px;
+  overflow: auto;
+  padding-left: 18px;
+}
+.history li {
+  padding-block: 8px;
+}
+.history li span {
+  display: block;
+  line-height: 1.8;
+}
+.history li span:first-child {
+  color: #637566;
+  font-size: 11px;
+}
+.caption {
+  margin: 20px 0 0;
+}
+@media (max-width: 600px) {
+  .panel {
+    padding: 16px;
+  }
+  .header {
+    flex-direction: column;
+    gap: 10px;
+  }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics > div {
+    border: 1px solid #dce3d8;
+  }
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .taskHeading {
+    gap: 12px;
+  }
+  .editor {
+    padding: 12px;
+  }
+}

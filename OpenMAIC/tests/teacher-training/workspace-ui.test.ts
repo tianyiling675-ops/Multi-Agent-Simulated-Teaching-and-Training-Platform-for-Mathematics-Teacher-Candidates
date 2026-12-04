@@ -73,6 +73,59 @@ async function fixture() {
 }
 
 describe('training workspace metadata and private drafts', () => {
+  it('persists avatar-only changes and keeps each classroom bound to its original avatar', async () => {
+    const f = await fixture();
+    const input = {
+      template: 'mixed' as const,
+      students: [{ ...f.students[0], avatar: '/avatars/curious-2.png' }],
+      plannedMinutes: 15,
+      materialVersionId: f.material.id,
+    };
+    const first = await f.service.saveClassDraft(f.project.id, { expectedRevision: 0, ...input });
+    const changed = {
+      ...input,
+      students: [{ ...input.students[0], avatar: '/avatars/thinker-2.png' }],
+    };
+    const second = await f.service.saveClassDraft(f.project.id, {
+      expectedRevision: first.revision,
+      ...changed,
+    });
+    expect(second.revision).toBe(first.revision + 1);
+    const reloaded = new TrainingService(f.store, 'owner-a');
+    expect(await reloaded.getClassDraft(f.project.id)).toEqual(second);
+    expect(
+      await reloaded.saveClassDraft(f.project.id, {
+        expectedRevision: second.revision,
+        ...changed,
+      }),
+    ).toEqual(second);
+    const config = await reloaded.createClass({
+      projectId: f.project.id,
+      template: changed.template,
+      students: changed.students,
+      clientRequestId: key(),
+    });
+    const session = await reloaded.createSession({
+      projectId: f.project.id,
+      materialVersionId: f.material.id,
+      classConfigVersionId: config.id,
+      inputMode: 'text',
+      assistance: 'independent',
+      scope: 'full',
+      plannedMinutes: 15,
+      clientRequestId: key(),
+    });
+    await reloaded.saveClassDraft(f.project.id, {
+      expectedRevision: second.revision,
+      ...input,
+    });
+    const detail = await reloaded.getSession(session.id);
+    expect(detail.classConfig.students[0].avatar).toBe('/avatars/thinker-2.png');
+    expect(detail.classConfig.students[0]).not.toHaveProperty('misconceptions');
+    expect((await reloaded.getSession(f.session.id)).classConfig.students[0]).not.toHaveProperty(
+      'avatar',
+    );
+  });
   it('returns owner-scoped overview metadata without loading full project responses or mutating a session', async () => {
     const f = await fixture();
     const before = await f.service.getSession(f.session.id);

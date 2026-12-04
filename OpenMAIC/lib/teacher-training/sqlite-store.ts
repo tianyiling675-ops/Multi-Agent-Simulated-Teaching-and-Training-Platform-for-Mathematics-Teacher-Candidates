@@ -37,7 +37,50 @@ export class SqliteTrainingStore implements TrainingStore {
       PRAGMA journal_mode=WAL;
       CREATE TABLE IF NOT EXISTS teacher_training_owners (owner_id TEXT PRIMARY KEY, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS teacher_training_records (owner_id TEXT NOT NULL, kind TEXT NOT NULL, record_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,kind,record_id));
-      CREATE TABLE IF NOT EXISTS teacher_training_face_evidence (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,session_id));`);
+      CREATE TABLE IF NOT EXISTS teacher_training_face_evidence (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,session_id));
+      CREATE INDEX IF NOT EXISTS teacher_training_student_work ON teacher_training_records(json_extract(body,'$.workAt')) WHERE kind='studentRuntimes' AND json_extract(body,'$.pending')=1;
+      CREATE INDEX IF NOT EXISTS teacher_training_task_work ON teacher_training_records(json_extract(body,'$.workAt')) WHERE kind='classroomTasks' AND json_extract(body,'$.pending')=1;
+      CREATE TABLE IF NOT EXISTS teacher_training_student_journal (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,session_id,revision));`);
+  }
+  async readStudentHistory(
+    ownerId: string,
+    sessionId: string,
+    after = 0,
+    limit = 200,
+    through = Number.MAX_SAFE_INTEGER,
+  ) {
+    return this.db
+      .prepare(
+        'SELECT body FROM teacher_training_student_journal WHERE owner_id=? AND session_id=? AND revision>CAST(? AS INTEGER) AND revision<=CAST(? AS INTEGER) ORDER BY revision LIMIT CAST(? AS INTEGER)',
+      )
+      .all(
+        ownerId,
+        sessionId,
+        String(after),
+        String(through),
+        String(Math.min(500, Math.max(1, limit))),
+      )
+      .map(
+        (row) => JSON.parse(row.body) as import('./student-runtime-contracts').StudentTransition,
+      );
+  }
+  async listStudentWork(now: number) {
+    return this.db
+      .prepare(
+        `SELECT body,owner_id AS owner_body,record_id FROM teacher_training_records WHERE kind='studentRuntimes'
+      AND json_extract(body,'$.pending')=1 AND json_extract(body,'$.workAt')<=CAST(? AS INTEGER) ORDER BY json_extract(body,'$.workAt') LIMIT 16`,
+      )
+      .all(String(now))
+      .map((row) => ({ ownerId: row.owner_body, sessionId: row.record_id }));
+  }
+  async listTaskWork(now: number) {
+    return this.db
+      .prepare(
+        `SELECT body,owner_id AS owner_body,record_id FROM teacher_training_records WHERE kind='classroomTasks'
+      AND json_extract(body,'$.pending')=1 AND json_extract(body,'$.workAt')<=CAST(? AS INTEGER) ORDER BY json_extract(body,'$.workAt') LIMIT 16`,
+      )
+      .all(String(now))
+      .map((row) => ({ ownerId: row.owner_body, sessionId: row.record_id }));
   }
   private faceEvidence(ownerId: string, sessionId: string): FaceEvidence {
     const row = this.db
@@ -102,6 +145,12 @@ export class SqliteTrainingStore implements TrainingStore {
       for (const row of encodeRecords(state))
         if (before.get(row.kind + ':' + row.record_id) !== row.body)
           upsert.run(ownerId, row.kind, row.record_id, row.body);
+      for (const entry of state.studentJournal ?? [])
+        this.db
+          .prepare(
+            'INSERT INTO teacher_training_student_journal(owner_id,session_id,revision,body) VALUES (?,?,CAST(? AS INTEGER),?)',
+          )
+          .run(ownerId, entry.sessionId, String(entry.revision), JSON.stringify(entry));
       this.db.exec('COMMIT');
       return structuredClone(result);
     } catch (error) {

@@ -1,3 +1,4 @@
+import { MAX_BATCH_SCENE_IDS } from '@/lib/server/route-limits';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -20,7 +21,7 @@ vi.mock('@/lib/server/agent-runtime/owner-scoped-documents', () => ({
   getOwnerScopedDocumentStore: async () => mocks.fakeStore!.store,
 }));
 
-import { GET, MAX_BATCH_SCENE_IDS } from '@/app/api/stages/[id]/scenes/route';
+import { GET } from '@/app/api/stages/[id]/scenes/route';
 
 const STAGE_ID = 'stage-1';
 

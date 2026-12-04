@@ -3,6 +3,8 @@ import { ChevronDown, ArrowRight, CircleCheck, CircleHelp, Minus, Plus, Users } 
 import { classTemplates, initialStudent, type ClassForm } from '@/lib/teacher-training/class-form';
 import type { useTrainingWorkspace } from './use-training-workspace';
 import { ModelReadiness } from './model-readiness';
+import { StudentAvatar } from './student-avatar';
+import { studentAvatar, studentAvatarOptions } from '@/lib/teacher-training/student-avatars';
 import styles from './workbench.module.css';
 
 export function ClassConfiguration({
@@ -18,13 +20,25 @@ export function ClassConfiguration({
   }
   function template(id: ClassForm['template']) {
     if (id === form.template) return;
-    const expected = form.students.map((_, index) => initialStudent(form.template, index));
-    if (
-      JSON.stringify(expected) !== JSON.stringify(form.students) &&
-      !window.confirm('切换模板会重置学生画像。是否放弃自定义配置并使用新模板？')
-    )
+    const customized = form.students.some((student, index) => {
+      const expected = initialStudent(form.template, index);
+      return (
+        student.id !== expected.id ||
+        student.name !== expected.name ||
+        student.priorKnowledge !== expected.priorKnowledge ||
+        student.expression !== expected.expression ||
+        student.misconceptions.length > 0
+      );
+    });
+    if (customized && !window.confirm('切换模板会重置学生画像。是否放弃自定义配置并使用新模板？'))
       return;
-    update({ template: id, students: form.students.map((_, index) => initialStudent(id, index)) });
+    update({
+      template: id,
+      students: form.students.map((student, index) => ({
+        ...initialStudent(id, index),
+        avatar: studentAvatar(student),
+      })),
+    });
   }
   function count(value: number) {
     const total = Math.max(1, Math.min(8, value || 1));
@@ -84,7 +98,7 @@ export function ClassConfiguration({
         {form.students.map((student, index) => (
           <details className={styles.studentConfig} key={student.id} open={undefined}>
             <summary>
-              <span className={styles.studentAvatar}>{student.name.slice(-1) || index + 1}</span>
+              <StudentAvatar student={student} className={styles.studentAvatar} />
               <strong>{student.name || '未命名学生'}</strong>
               <span className={styles.chip}>
                 {
@@ -99,6 +113,35 @@ export function ClassConfiguration({
               <ChevronDown size={16} />
             </summary>
             <div className={styles.studentFields}>
+              <fieldset className={styles.avatarPicker} disabled={!!busy}>
+                <legend>学生头像</legend>
+                <div className={styles.avatarOptions}>
+                  {studentAvatarOptions.map((option) => (
+                    <button
+                      key={option.src}
+                      type="button"
+                      aria-label={`选择${option.label}`}
+                      aria-pressed={studentAvatar(student) === option.src}
+                      title={option.label}
+                      onClick={() =>
+                        update({
+                          students: form.students.map((s, i) =>
+                            i === index ? { ...s, avatar: option.src } : s,
+                          ),
+                        })
+                      }
+                    >
+                      <StudentAvatar
+                        student={{ id: student.id, name: option.label, avatar: option.src }}
+                        className={styles.avatarOptionImage}
+                      />
+                      {studentAvatar(student) === option.src && (
+                        <CircleCheck className={styles.avatarSelected} size={16} />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
               <label>
                 学生名称
                 <input

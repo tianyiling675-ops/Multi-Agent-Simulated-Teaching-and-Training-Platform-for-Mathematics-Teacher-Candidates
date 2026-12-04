@@ -27,6 +27,15 @@ import type { TrainingStore } from './store';
 import { emptyClassroom, publicClassroom } from './classroom-contracts';
 import { cleanMaterial, cleanSlide } from './materials';
 import { evidenceScene, reviewEvidence } from './review-model';
+import { stepCount } from './playback';
+import {
+  queueStudentObservation,
+  disconnectStudents,
+  studentRuntime,
+  transition,
+} from './student-runtime';
+import { queueClassroomTask, seedRehearsalTask } from './classroom-tasks';
+import { studentCheckpoint } from './student-runtime-checkpoint';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // PostgreSQL JSONB reorders object keys. Content equality must not depend on
@@ -65,9 +74,10 @@ export function once<T>(state: TrainingState, key: string, input: unknown, actio
 function publicClass(config: ClassConfigVersion) {
   return {
     ...config,
-    students: config.students.map(({ id, name, priorKnowledge, expression }) => ({
+    students: config.students.map(({ id, name, avatar, priorKnowledge, expression }) => ({
       id,
       name,
+      ...(avatar ? { avatar } : {}),
       priorKnowledge,
       expression,
     })),
@@ -98,6 +108,21 @@ export function appendEvent(
   };
   state.events[session.id].push(event);
   session.revision++;
+  const room = state.classrooms?.[session.id]?.voiceRoom;
+  if (
+    room &&
+    [
+      'teacher_text',
+      'student_speech',
+      'page_exposure',
+      'board_visibility',
+      'board_operation',
+      'call_on',
+    ].includes(type)
+  )
+    room.contentVersion = event.seq;
+  queueClassroomTask(state, event);
+  queueStudentObservation(state, event);
   return event;
 }
 
@@ -107,12 +132,25 @@ export function classroomRun(state: TrainingState, sessionId: string) {
   return state.classrooms[sessionId];
 }
 
-export function cancelStudentTurns(state: TrainingState, session: TrainingSession) {
+export function cancelStudentTurns(
+  state: TrainingState,
+  session: TrainingSession,
+  preserveVoiceRoom = false,
+) {
   const run = classroomRun(state, session.id);
+  const hadVoice = Boolean(run.voiceCall || run.voiceRoom);
   session.speakerEpoch++;
   run.activeStudentId = null;
   run.hands = [];
   delete run.voiceCall;
+  if (preserveVoiceRoom && run.voiceRoom) {
+    run.voiceRoom.floorEpoch++;
+    delete run.voiceRoom.output;
+    delete run.voiceRoom.intervention;
+  } else {
+    if (hadVoice) disconnectStudents(state, session.id);
+    delete run.voiceRoom;
+  }
   for (const turn of Object.values(run.turns)) {
     if (turn.status === 'generating' || turn.status === 'proposed') turn.status = 'cancelled';
   }
@@ -157,7 +195,14 @@ function startSessionScene(state: TrainingState, session: TrainingSession, clien
   const page = scene ? scene.page : material.content.pages?.[0];
   if (page) {
     run.pageId = page.id;
-    appendEvent(state, session, `${clientEventId}-page`, 'page_exposure', { pageId: page.id });
+    const step = scene ? (scene.display.step ?? stepCount(page.canvas)) : 0;
+    const full = scene ? (scene.display.full ?? scene.display.step === undefined) : false;
+    run.display = { pageId: page.id, step, full, seq: 0 };
+    appendEvent(state, session, `${clientEventId}-page`, 'page_exposure', {
+      pageId: page.id,
+      step,
+      full,
+    });
   }
   if (scene) {
     run.board.elements = scene.board.elements;
@@ -218,6 +263,7 @@ export class TrainingService {
         students.map((student) => [
           student.id,
           student.name,
+          student.avatar,
           student.priorKnowledge,
           student.expression,
           student.misconceptions,
@@ -401,6 +447,12 @@ export class TrainingService {
 
   async createRehearsal(sourceSessionId: string, input: unknown) {
     const body = rehearsalSchema.parse(input);
+    const checkpoint = await studentCheckpoint(
+      this.store,
+      this.ownerId,
+      sourceSessionId,
+      body.anchorEventId,
+    );
     return this.store.update(this.ownerId, (state) =>
       once(state, `rehearsal:${sourceSessionId}:${body.clientRequestId}`, body, () => {
         const source = find(state.sessions, sourceSessionId);
@@ -423,7 +475,7 @@ export class TrainingService {
             '请从已保存的提问或学生回答发起重练。',
             400,
           );
-        return insertSession(state, {
+        const created = insertSession(state, {
           projectId: source.projectId,
           materialVersionId: source.materialVersionId,
           classConfigVersionId: source.classConfigVersionId,
@@ -437,6 +489,20 @@ export class TrainingService {
             ...(anchor.studentId ? { studentId: anchor.studentId } : {}),
           },
         });
+        seedRehearsalTask(state, sourceSessionId, created.id, body.anchorEventId);
+        if (checkpoint) {
+          const runtime = studentRuntime(state, created.id);
+          const run = classroomRun(state, created.id);
+          for (const [studentId, previous] of Object.entries(checkpoint)) {
+            if (!runtime.students[studentId]) continue;
+            run.studentStates[studentId] = structuredClone(previous.concepts);
+            transition(state, created.id, studentId, 'baseline', 'program', 0, {
+              concepts: structuredClone(previous.concepts),
+              question: previous.question,
+            });
+          }
+        }
+        return created;
       }),
     );
   }
@@ -446,6 +512,22 @@ export class TrainingService {
     const session = find(state.sessions, id);
     return {
       session,
+      ...(state.studentRuntimes?.[id]
+        ? { studentRuntimeRevision: state.studentRuntimes[id].revision }
+        : {}),
+      ...(state.classroomTasks?.[id]
+        ? {
+            classroomTaskRevision: state.classroomTasks[id].revision,
+            classroomTaskCoverage: {
+              processedSeq: state.classroomTasks[id].processedSeq,
+              desiredSeq: state.classroomTasks[id].desiredSeq,
+              failed: state.classroomTasks[id].attempts >= 3,
+            },
+            classroomTasks: Object.values(state.classroomTasks[id].tasks).sort(
+              (a, b) => a.number - b.number,
+            ),
+          }
+        : {}),
       material: find(state.materials, session.materialVersionId),
       classConfig: publicClass(find(state.classes, session.classConfigVersionId)),
       events: find(state.events, id),
@@ -500,15 +582,24 @@ export class TrainingService {
           session.status = 'ended';
           session.endedAt = now();
         }
-        cancelStudentTurns(state, session);
+        cancelStudentTurns(
+          state,
+          session,
+          body.command === 'call_on' || body.command === 'interrupt',
+        );
         const run = classroomRun(state, id);
         if (body.command === 'call_on') run.activeStudentId = body.studentId!;
+        if (run.voiceRoom && body.command === 'call_on') {
+          run.voiceRoom.selectedStudentId = body.studentId;
+          run.voiceRoom.calledStudentId = body.studentId;
+        }
+        if (run.voiceRoom && body.command === 'interrupt') run.voiceRoom.blocked = true;
         const event = appendEvent(state, session, body.clientEventId, body.command, {
           from: before,
           to: session.status,
           ...(body.studentId ? { studentId: body.studentId } : {}),
         });
-        if (body.voice) run.voiceCall = { triggerId: event.id };
+        if (body.voice && !run.voiceRoom) run.voiceCall = { triggerId: event.id };
         if (body.command === 'start') startSessionScene(state, session, body.clientEventId);
         return { session, event, accepted: true };
       });
@@ -518,17 +609,25 @@ export class TrainingService {
 
   async submitEvent(id: string, input: unknown) {
     const body = eventSchema.parse(input);
-    return this.store.update(this.ownerId, (state) => {
+    const mutation = (state: TrainingState) => {
       const session = find(state.sessions, id);
       const receiptKey = `event:${id}:${body.clientEventId}`;
       const duplicate = Boolean(state.receipts[receiptKey]);
       const result = once(state, receiptKey, body, () => {
-        expectRevision(session.revision, body.expectedRevision);
+        if (body.type !== 'page_exposure' || body.displaySeq === undefined)
+          expectRevision(session.revision, body.expectedRevision);
         if (session.status !== 'running')
           throw new TrainingError('SESSION_STATE_CONFLICT', '只有进行中的课堂可以提交发言。', 409);
         if (session.seq >= 5000)
           throw new TrainingError('LIMIT_REACHED', '本轮记录已达到容量，请结束并创建新轮次。', 409);
         const run = classroomRun(state, id);
+        const previousDisplay = run.display;
+        const additiveDisplay =
+          body.type === 'page_exposure' &&
+          previousDisplay?.pageId === body.pageId &&
+          !previousDisplay.full &&
+          body.step !== undefined &&
+          (body.full || body.step >= previousDisplay.step);
         let payload: ClassroomEvent['payload'];
         if (body.type === 'teacher_text') {
           // A final ASR segment has one stable utterance identity even when retried.
@@ -540,19 +639,38 @@ export class TrainingService {
           payload = {
             text: body.text,
             intent: body.intent ?? 'explain',
+            intentSource: body.intentSource ?? (body.intent ? 'teacher' : 'default'),
             input: body.input ?? 'text',
             ...(body.utteranceId ? { utteranceId: body.utteranceId } : {}),
           };
         } else if (body.type === 'page_exposure') {
-          if (
-            !find(state.materials, session.materialVersionId).content.pages?.some(
-              (p) => p.id === body.pageId,
-            )
-          )
-            throw new TrainingError('PAGE_NOT_FOUND', '页面不属于本轮冻结材料。');
+          const page = find(state.materials, session.materialVersionId).content.pages?.find(
+            (p) => p.id === body.pageId,
+          );
+          if (!page) throw new TrainingError('PAGE_NOT_FOUND', '页面不属于本轮冻结材料。');
+          if ((body.step ?? 0) > stepCount(page.canvas))
+            throw new TrainingError('DISPLAY_STEP_INVALID', '放映步骤超出本页范围。');
+          if (body.displaySeq !== undefined && body.displaySeq !== (run.display?.seq ?? 0) + 1)
+            throw new TrainingError(
+              'DISPLAY_ORDER_CONFLICT',
+              '放映记录顺序不一致，请先同步待保存的步骤。',
+              409,
+            );
           run.pageId = body.pageId;
           run.boardOpen = false;
-          payload = { pageId: body.pageId };
+          run.display = {
+            pageId: body.pageId,
+            step: body.step ?? stepCount(page.canvas),
+            full: body.full ?? body.step === undefined,
+            seq: body.displaySeq ?? run.display?.seq ?? 0,
+          };
+          payload = {
+            pageId: body.pageId,
+            ...(body.step !== undefined ? { step: body.step } : {}),
+            ...(body.full !== undefined ? { full: body.full } : {}),
+            ...(body.displaySeq !== undefined ? { displaySeq: body.displaySeq } : {}),
+            ...(body.displayedAt ? { displayedAt: body.displayedAt } : {}),
+          };
         } else if (body.type === 'board_visibility') {
           run.boardOpen = body.open;
           payload = { open: body.open };
@@ -571,11 +689,28 @@ export class TrainingService {
           else run.board.elements = run.board.elements.filter((e) => e.id !== operation.elementId);
           payload = { operation };
         }
-        cancelStudentTurns(state, session);
+        if (additiveDisplay) {
+          session.speakerEpoch++;
+          run.hands = [];
+          for (const turn of Object.values(run.turns))
+            if (turn.status === 'generating' || turn.status === 'proposed')
+              turn.status = 'cancelled';
+        } else cancelStudentTurns(state, session, true);
         const event = appendEvent(state, session, body.clientEventId, body.type, payload);
+        if (additiveDisplay && run.voiceRoom?.output)
+          run.voiceRoom.output.version = run.voiceRoom.contentVersion;
         return { session, event, accepted: true };
       });
-      return { ...result, duplicate };
-    });
+      return {
+        ...result,
+        duplicate,
+        session,
+        classroom: publicClassroom(classroomRun(state, id)),
+        events: state.events[id],
+      };
+    };
+    return this.store.updateSession
+      ? this.store.updateSession(this.ownerId, id, mutation)
+      : this.store.update(this.ownerId, mutation);
   }
 }

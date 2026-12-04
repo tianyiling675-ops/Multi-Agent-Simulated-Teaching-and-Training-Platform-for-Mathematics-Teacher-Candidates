@@ -39,6 +39,8 @@ const nextConfig: NextConfig = {
   },
   transpilePackages: ['mathml2omml', 'pptxgenjs', '@openmaic/importer'],
   webpack(config, { isServer, nextRuntime }) {
+    // Bound concurrent module compilation on local machines and small build hosts.
+    config.parallelism = process.env.OPENMAIC_LOW_MEMORY_BUILD === '1' ? 2 : 16;
     if (!isServer || nextRuntime !== 'nodejs') {
       config.resolve ??= {};
       config.resolve.fallback = {
@@ -112,6 +114,9 @@ const nextConfig: NextConfig = {
     '@aws-sdk/s3-request-presigner',
   ],
   experimental: {
+    cpus: process.env.OPENMAIC_LOW_MEMORY_BUILD === '1' ? 1 : undefined,
+    webpackMemoryOptimizations: true,
+    webpackBuildWorker: true,
     proxyClientMaxBodySize: '200mb',
   },
   async headers() {

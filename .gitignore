@@ -39,4 +39,30 @@ server-providers*.yml
 /OpenMAIC/openmaic-http-*.txt
 /OpenMAIC/openmaic-http-*.html
 /OpenMAIC/public/teacher-face-runtime/
-/页面设计方案/**/验收记录/
+/OpenMAIC/review-*-result.*
+/OpenMAIC/student-runtime-*.log
+/OpenMAIC/student-runtime-*.json
+
+# One-off deployment rollout/patch scripts (keep reusable templates)
+/OpenMAIC/deploy/aliyun/*
+!/OpenMAIC/deploy/aliyun/compose.yml
+!/OpenMAIC/deploy/aliyun/Caddyfile
+!/OpenMAIC/deploy/aliyun/voice.Dockerfile
+!/OpenMAIC/deploy/aliyun/backup.sh
+!/OpenMAIC/deploy/aliyun/local-build.sh
+!/OpenMAIC/deploy/aliyun/server-start.sh
+!/OpenMAIC/deploy/aliyun/server-support.sh
+!/OpenMAIC/deploy/aliyun/SENTENCE_SPEECH.md
+
+# Fine-tuning datasets and large archives (keep manifest summary)
+/finetune/pedametri-data.zip
+/finetune/data/*
+!/finetune/data/manifest.json
+
+# Local design exports, generated assets, and competition collateral drafts
+/output/
+/市场规模地域分布图/
+/页面设计方案/
+/*.docx
+/*.pptx
+/*.zip

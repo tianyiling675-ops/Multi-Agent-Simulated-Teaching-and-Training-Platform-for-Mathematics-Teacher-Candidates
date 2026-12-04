@@ -164,8 +164,8 @@ test('Qwen student audio follows speech settings, pauses immediately, and preser
   const start = page.getByRole('button', { name: '开始课堂', exact: true });
   await expect(start).toBeEnabled({ timeout: 120_000 });
   await start.click();
-  await page.getByRole('button', { name: '学生朗读关', exact: true }).click();
-  await expect(page.getByRole('button', { name: '学生朗读开', exact: true })).toHaveAttribute(
+  await page.getByRole('button', { name: '文字回答朗读关', exact: true }).click();
+  await expect(page.getByRole('button', { name: '文字回答朗读开', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
@@ -221,7 +221,7 @@ test('Qwen student audio follows speech settings, pauses immediately, and preser
   published = '';
   await student.click();
   await expect.poll(() => requests.length).toBe(3);
-  await page.getByRole('button', { name: '学生朗读开', exact: true }).click();
+  await page.getByRole('button', { name: '文字回答朗读开', exact: true }).click();
   releaseTts?.();
   await expect(page.getByLabel('课堂对话记录')).toContainText(answer);
   await page.getByRole('button', { name: '暂停', exact: true }).click();

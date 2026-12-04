@@ -15,6 +15,8 @@ export interface CropRect {
 export interface PicNodeData extends BaseNodeData {
   nodeType: 'picture';
   blipEmbed?: string;
+  /** Office keeps the scalable source alongside the raster compatibility preview. */
+  svgBlipEmbed?: string;
   blipLink?: string;
   crop?: CropRect;
   /** @internal Raw XML node — opaque to consumers. Use serializePresentation() for JSON-safe data. */
@@ -43,6 +45,12 @@ export function parsePicNode(picNode: SafeXmlNode): PicNodeData {
 
   // Try both namespaced and non-namespaced embed attribute
   const blipEmbed = blip.attr('embed') ?? blip.attr('r:embed');
+  const svgBlipEmbed = blip
+    .child('extLst')
+    .children('ext')
+    .map((ext) => ext.child('svgBlip'))
+    .map((svg) => svg.attr('embed') ?? svg.attr('r:embed'))
+    .find((id) => !!id);
   const blipLink = blip.attr('link') ?? blip.attr('r:link');
 
   // --- Crop (srcRect) ---
@@ -99,6 +107,7 @@ export function parsePicNode(picNode: SafeXmlNode): PicNodeData {
     ...base,
     nodeType: 'picture',
     blipEmbed,
+    svgBlipEmbed,
     blipLink,
     crop,
     fill,

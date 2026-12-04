@@ -1,0 +1,21 @@
+{
+  "route": "teacher-interaction",
+  "cases": [
+    {
+      "passed": true,
+      "elapsedMs": 694,
+      "fallback": false
+    },
+    {
+      "passed": true,
+      "elapsedMs": 501,
+      "fallback": false
+    }
+  ],
+  "warmup": {
+    "ready": true,
+    "elapsedMs": 859
+  },
+  "intentFormation": true,
+  "intentResolution": true
+}

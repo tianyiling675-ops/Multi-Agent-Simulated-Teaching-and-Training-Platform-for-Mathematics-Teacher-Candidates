@@ -9,6 +9,7 @@ type PlayBrowserTTSPreviewOptions = {
   voice?: string;
   rate?: number;
   voices?: SpeechSynthesisVoice[];
+  lang?: string;
 };
 
 function createAbortError(): Error {
@@ -91,18 +92,27 @@ export function resolveBrowserVoice(
   voices: SpeechSynthesisVoice[],
   voiceNameOrLang: string,
   text: string,
+  preferredLang?: string,
 ): { voice: SpeechSynthesisVoice | null; lang: string } {
   const target = voiceNameOrLang.trim();
-  const matchedVoice =
+  let matchedVoice =
     target && target !== 'default'
       ? voices.find(
           (voice) => voice.voiceURI === target || voice.name === target || voice.lang === target,
         ) || null
       : null;
+  if (
+    preferredLang &&
+    !matchedVoice?.lang.toLowerCase().startsWith(preferredLang.split('-')[0].toLowerCase())
+  )
+    matchedVoice =
+      voices.find((voice) =>
+        voice.lang.toLowerCase().startsWith(preferredLang.split('-')[0].toLowerCase()),
+      ) ?? null;
 
   return {
     voice: matchedVoice,
-    lang: matchedVoice?.lang || inferPreviewLang(text),
+    lang: preferredLang || matchedVoice?.lang || inferPreviewLang(text),
   };
 }
 
@@ -171,7 +181,12 @@ export function playBrowserTTSPreview(options: PlayBrowserTTSPreviewOptions): {
         const utterance = new SpeechSynthesisUtterance(options.text);
         utterance.rate = options.rate ?? 1;
 
-        const { voice, lang } = resolveBrowserVoice(voices, options.voice ?? '', options.text);
+        const { voice, lang } = resolveBrowserVoice(
+          voices,
+          options.voice ?? '',
+          options.text,
+          options.lang,
+        );
         if (voice) {
           utterance.voice = voice;
         }

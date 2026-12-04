@@ -3,7 +3,7 @@ import { blankSlide } from '../../lib/teacher-training/slides';
 
 test('configuration drafts, real overview continuation and tablet conversation remain usable', async ({
   page,
-}) => {
+}, testInfo) => {
   const errors: string[] = [];
   let probes = 0;
   let connectionOk = true;
@@ -54,6 +54,17 @@ test('configuration drafts, real overview continuation and tablet conversation r
     .locator('details')
     .filter({ has: page.locator('summary').filter({ hasText: '小周' }) });
   await student.locator('summary').click();
+  await student.getByRole('button', { name: '选择头像 4', exact: true }).click();
+  await expect(student.getByRole('button', { name: '选择头像 4', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByRole('button', { name: '基础较好', exact: false }).click();
+  await expect(student.getByRole('button', { name: '选择头像 4', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.getByRole('button', { name: '水平混合', exact: false }).click();
   await student.getByLabel('学生名称').fill('小周同学');
   await student.getByLabel('本课常见误解', { exact: false }).fill('认为长轴总沿横轴');
   await page.getByRole('button', { name: '保存班级配置', exact: true }).click();
@@ -63,6 +74,15 @@ test('configuration drafts, real overview continuation and tablet conversation r
     .locator('details')
     .filter({ has: page.locator('summary').filter({ hasText: '小周同学' }) });
   await restored.locator('summary').click();
+  const avatar = restored.locator('summary').getByRole('img', { name: '小周同学的头像' });
+  await expect(avatar).toHaveAttribute('src', /thinker-2/);
+  await expect
+    .poll(() => avatar.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+  await page.screenshot({
+    path: testInfo.outputPath('student-avatar-configuration.png'),
+    fullPage: true,
+  });
   await expect(restored.getByLabel('本课常见误解', { exact: false })).toHaveValue(
     '认为长轴总沿横轴',
   );
@@ -70,7 +90,20 @@ test('configuration drafts, real overview continuation and tablet conversation r
   await page.getByRole('button', { name: '基础薄弱', exact: false }).click();
   await expect(restored.getByLabel('学生名称')).toHaveValue('小周同学');
   await page.getByRole('button', { name: '进入模拟课堂', exact: true }).click();
+  const classroomAvatar = page
+    .getByRole('button', { name: '点名小周同学', exact: true })
+    .getByRole('img');
+  await expect(classroomAvatar).toHaveAttribute('src', /thinker-2/);
+  await expect(classroomAvatar).toHaveJSProperty('complete', true);
+  await expect
+    .poll(() => classroomAvatar.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
   await page.getByRole('button', { name: '开始课堂', exact: true }).click();
+  await expect(page.getByRole('button', { name: '点名小周同学', exact: true })).toBeEnabled();
+  await page.screenshot({
+    path: testInfo.outputPath('student-avatar-classroom.png'),
+    fullPage: true,
+  });
   await page.getByLabel('教师课堂发言').fill('哪个分母更大？');
   await page.getByRole('button', { name: '全班提问', exact: true }).click();
   await page.getByRole('button', { name: '发送', exact: true }).click();
@@ -90,6 +123,16 @@ test('configuration drafts, real overview continuation and tablet conversation r
   await resume.getByRole('button', { name: '继续课堂', exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/sessions/${before.id}/classroom`));
   await expect(page.getByRole('button', { name: '继续课堂', exact: true })).toBeVisible();
+  await page.route('**/_next/image?**', (route) =>
+    decodeURIComponent(route.request().url()).includes('/avatars/thinker-2.png')
+      ? route.abort('failed')
+      : route.continue(),
+  );
+  await page.reload();
+  const fallback = page
+    .getByRole('button', { name: '点名小周同学', exact: true })
+    .getByRole('img', { name: '小周同学的头像' });
+  await expect(fallback).toHaveText('学');
   expect(errors).toEqual([]);
 });
 
@@ -200,6 +243,7 @@ test('read-only evidence scene uses the frozen page and cannot leak later board 
   });
   const before = await read();
   await page.goto(`/teacher-training?project=${project.id}&tab=records&session=${session.id}`);
+  await page.getByRole('button', { name: '课堂记录', exact: true }).click();
   await expect(page.getByLabel('课堂事件记录')).toContainText('这是当时的理解检查。');
   await page.getByRole('button', { name: '查看课堂片段', exact: false }).first().click();
   const fragment = page.getByRole('dialog', { name: /^课堂片段/ });
@@ -207,7 +251,8 @@ test('read-only evidence scene uses the frozen page and cannot leak later board 
   await expect(fragment).toContainText('旧板书，仅在当时展示');
   await expect(fragment).not.toContainText('后来的板书不应进入旧片段');
   await page.keyboard.press('Escape');
-  await page.getByText('课堂表现', { exact: true }).click();
+  await page.getByRole('button', { name: '评价与反馈', exact: true }).click();
+  await page.locator('summary').filter({ hasText: '课堂表现' }).click();
   const performance = page.locator('details[open]').filter({
     has: page.getByText('课堂表现', { exact: true }),
   });

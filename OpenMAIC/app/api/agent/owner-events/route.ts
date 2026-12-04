@@ -7,6 +7,11 @@
  * granted an anonymous cookie identity, and every store read is scoped to
  * that identity.
  */
+import {
+  OWNER_EVENT_POLL_INTERVAL_MS,
+  SSE_HEARTBEAT_INTERVAL_MS,
+  OWNER_EVENT_REPLAY_LIMIT,
+} from '@/lib/server/route-limits';
 import type { PersistedOwnerSessionEvent } from '@openmaic/storage';
 import type { NextRequest } from 'next/server';
 
@@ -22,9 +27,7 @@ export const maxDuration = 300;
 
 // LISTEN/NOTIFY supplies low latency. This is deliberately retained as a
 // correctness fallback because NOTIFY is lossy across listener disconnects.
-export const OWNER_EVENT_POLL_INTERVAL_MS = 30_000;
-export const SSE_HEARTBEAT_INTERVAL_MS = 25_000;
-export const OWNER_EVENT_REPLAY_LIMIT = 1_000;
+
 const BACKLOG_PAGE = 500;
 
 function parseLastEventId(value: string | null): bigint {

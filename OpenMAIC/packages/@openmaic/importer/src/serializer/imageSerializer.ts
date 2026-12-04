@@ -4,7 +4,7 @@
 
 import type { PicNodeData } from '../model/nodes/PicNode';
 import type { RenderContext } from './RenderContext';
-import { SafeXmlNode } from '../parser/XmlParser';
+import { SafeXmlNode, parseXml } from '../parser/XmlParser';
 import { resolveMediaToUrl } from '../utils/mediaWebConvert';
 import { lineStyleToBorder } from './borderMapper';
 import type { Image, Video, Audio } from '../adapter/types';
@@ -532,7 +532,23 @@ async function renderImage(
   order: number,
   box: { left: number; top: number; width: number; height: number },
 ): Promise<Image> {
-  const embedId = node.blipEmbed;
+  let embedId = node.blipEmbed;
+  const svgRel = node.svgBlipEmbed && ctx.slide.rels.get(node.svgBlipEmbed);
+  if (svgRel && /\.svg$/i.test(svgRel.target)) {
+    const svgData = ctx.presentation.media.get(resolveMediaPath(svgRel.target));
+    if (svgData?.byteLength) {
+      try {
+        const svg = parseXml(new TextDecoder().decode(svgData));
+        if (
+          svg.localName === 'svg' &&
+          svg.rawElement?.namespaceURI === 'http://www.w3.org/2000/svg'
+        )
+          embedId = node.svgBlipEmbed;
+      } catch {
+        // A broken SVG extension must not hide a usable compatibility preview.
+      }
+    }
+  }
   let src = '';
 
   if (!embedId) {

@@ -1,0 +1,131 @@
+name: pedametri
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+services:
+  app:
+    image: pedametri-app:aliyun
+    build:
+      context: ../..
+      args:
+        NODE_IMAGE: public.ecr.aws/docker/library/node:22-alpine
+        ALPINE_MIRROR: mirrors.aliyun.com
+        NPM_REGISTRY: https://registry.npmmirror.com
+    env_file: ../../.env.production
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=512
+      DATABASE_URL: postgres://pedametri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/pedametri
+      DOCUMENT_CONVERTER_URL: http://documents:9040
+      RENDER_SERVICE_URL: ''
+      TRUST_PROXY_HEADERS: 'true'
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - app-data:/app/data
+    networks: [default, backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/api/health').then(async r=>{const j=await r.json();process.exit(r.ok&&j.success===true&&j.status==='ok'?0:1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    mem_limit: 900m
+    init: true
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:16-alpine
+    environment:
+      POSTGRES_DB: pedametri
+      POSTGRES_USER: pedametri
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    command: ['postgres', '-c', 'shared_buffers=64MB', '-c', 'max_connections=25', '-c', 'work_mem=2MB', '-c', 'maintenance_work_mem=32MB']
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U pedametri -d pedametri']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  documents:
+    image: pedametri-documents:aliyun
+    build:
+      context: ../../document-converter
+      args:
+        PYTHON_IMAGE: public.ecr.aws/docker/library/python:3.11-slim
+        PIP_INDEX_URL: https://mirrors.aliyun.com/pypi/simple/
+    environment:
+      DOCUMENT_CONVERTER_TOKEN: ${DOCUMENT_CONVERTER_TOKEN:?Set DOCUMENT_CONVERTER_TOKEN}
+      DOCUMENT_CONVERTER_CONCURRENCY: '1'
+    networks: [backend]
+    mem_limit: 384m
+    init: true
+    restart: unless-stopped
+    logging: *logging
+
+  voice:
+    image: pedametri-voice:aliyun
+    build:
+      context: ../..
+      dockerfile: deploy/aliyun/voice.Dockerfile
+      args:
+        NODE_IMAGE: public.ecr.aws/docker/library/node:22-alpine
+        ALPINE_MIRROR: mirrors.aliyun.com
+        NPM_REGISTRY: https://registry.npmmirror.com
+    env_file: ../../.env.production
+    environment:
+      TEACHER_VOICE_APP_URL: http://app:3000
+      TEACHER_VOICE_HOST: 0.0.0.0
+      TEACHER_VOICE_PORT: '9041'
+      TEACHER_VOICE_MAX_UPSTREAMS: '9'
+      NODE_OPTIONS: --max-old-space-size=64
+    ports:
+      - '127.0.0.1:9041:9041'
+    networks: [default, backend]
+    mem_limit: 192m
+    init: true
+    restart: unless-stopped
+    logging: *logging
+
+  proxy:
+    image: public.ecr.aws/docker/library/caddy:2-alpine
+    profiles: [public]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-}
+      # The server's outbound HTTP/2 connection to ACME stalls; HTTP/1.1 works.
+      GODEBUG: http2client=0
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [default]
+    mem_limit: 96m
+    restart: unless-stopped
+    logging: *logging
+
+networks:
+  backend:
+    internal: true
+
+volumes:
+  app-data:
+  pg-data:
+  caddy-data:
+  caddy-config:

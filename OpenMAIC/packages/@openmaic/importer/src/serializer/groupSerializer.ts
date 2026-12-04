@@ -302,6 +302,10 @@ export async function groupToElement(
             width: toFixed(c.width * sxsy.sw),
             height: toFixed(c.height * sxsy.sh),
           };
+          (scaled as ChildEl & { pptxShapeIds?: string[] }).pptxShapeIds = [
+            ...((c as ChildEl & { pptxShapeIds?: string[] }).pptxShapeIds ?? []),
+            ...((innerGroup as Group & { pptxShapeIds?: string[] }).pptxShapeIds ?? []),
+          ];
           if (baked) assignBakedRotFlip(scaled, c, baked);
           const cPath = (c as { path?: string }).path;
           if (isShape(c) && cPath) {

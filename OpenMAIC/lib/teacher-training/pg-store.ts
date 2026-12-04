@@ -25,6 +25,16 @@ export async function ensureTrainingSchema(db: TrainingQueryable) {
   await db.query(
     `CREATE TABLE IF NOT EXISTS teacher_training_face_evidence (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, body JSONB NOT NULL, PRIMARY KEY(owner_id,session_id))`,
   );
+  await db.query(
+    `CREATE INDEX IF NOT EXISTS teacher_training_student_work ON teacher_training_records (((body->>'workAt')::bigint)) WHERE kind='studentRuntimes' AND body->>'pending'='true'`,
+  );
+  await db.query(
+    `CREATE INDEX IF NOT EXISTS teacher_training_task_work ON teacher_training_records (((body->>'workAt')::bigint)) WHERE kind='classroomTasks' AND body->>'pending'='true'`,
+  );
+  await db.query(`CREATE TABLE IF NOT EXISTS teacher_training_student_journal (
+    owner_id TEXT NOT NULL, session_id TEXT NOT NULL, revision BIGINT NOT NULL,
+    body JSONB NOT NULL, PRIMARY KEY(owner_id, session_id, revision)
+  )`);
 }
 
 /** Record writes and migrations share the existing per-owner transaction lock. */
@@ -33,6 +43,37 @@ export class PgTrainingStore implements TrainingStore {
     private db: TrainingQueryable,
     private transaction: TrainingTransaction,
   ) {}
+  async readStudentHistory(
+    ownerId: string,
+    sessionId: string,
+    after = 0,
+    limit = 200,
+    through = Number.MAX_SAFE_INTEGER,
+  ) {
+    const result = await this.db.query(
+      'SELECT body FROM teacher_training_student_journal WHERE owner_id=$1 AND session_id=$2 AND revision>$3 AND revision<=$4 ORDER BY revision LIMIT $5',
+      [ownerId, sessionId, after, through, Math.min(500, Math.max(1, limit))],
+    );
+    return result.rows.map(
+      (row) => row.body as import('./student-runtime-contracts').StudentTransition,
+    );
+  }
+  async listStudentWork(now: number) {
+    const result = await this.db.query(
+      `SELECT jsonb_build_object('ownerId',owner_id,'sessionId',record_id) AS body FROM teacher_training_records
+      WHERE kind='studentRuntimes' AND body->>'pending'='true' AND (body->>'workAt')::bigint<=$1 ORDER BY (body->>'workAt')::bigint LIMIT 16`,
+      [now],
+    );
+    return result.rows.map((row) => row.body as { ownerId: string; sessionId: string });
+  }
+  async listTaskWork(now: number) {
+    const result = await this.db.query(
+      `SELECT jsonb_build_object('ownerId',owner_id,'sessionId',record_id) AS body FROM teacher_training_records
+      WHERE kind='classroomTasks' AND body->>'pending'='true' AND (body->>'workAt')::bigint<=$1 ORDER BY (body->>'workAt')::bigint LIMIT 16`,
+      [now],
+    );
+    return result.rows.map((row) => row.body as { ownerId: string; sessionId: string });
+  }
   async readFaceEvidence(ownerId: string, sessionId: string): Promise<FaceEvidence> {
     const result = await this.db.query(
       'SELECT body FROM teacher_training_face_evidence WHERE owner_id=$1 AND session_id=$2',
@@ -62,7 +103,40 @@ export class PgTrainingStore implements TrainingStore {
       return next;
     });
   }
-  private async snapshot(db: TrainingQueryable, ownerId: string) {
+  private async snapshot(db: TrainingQueryable, ownerId: string, sessionId?: string) {
+    if (sessionId) {
+      const head = await db.query('SELECT body FROM teacher_training_owners WHERE owner_id=$1', [
+        ownerId,
+      ]);
+      if (isRecordStorage(head.rows[0]?.body)) {
+        const selected = await db.query(
+          `SELECT kind,record_id,body FROM teacher_training_records
+          WHERE owner_id=$1 AND (
+            (kind IN ('sessions','classrooms','studentRuntimes','classroomTasks') AND record_id=$2)
+            OR (kind='taskHistory' AND left(record_id,length($2)+1)=$2||':')
+            OR (kind='classes' AND record_id=(SELECT body->>'classConfigVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))
+            OR (kind='events' AND left(record_id,length($2)+1)=$2||':')
+            OR (kind='receipts' AND left(record_id,length($2)+7)='event:'||$2||':')
+            OR (kind='materials' AND record_id=(SELECT body->>'materialVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))
+          )`,
+          [ownerId, sessionId],
+        );
+        const assetIds = new Set<string>();
+        for (const row of selected.rows) {
+          for (const match of JSON.stringify(row.body).matchAll(
+            /"__trainingAsset"\s*:\s*"([a-f0-9]{64})"/g,
+          ))
+            assetIds.add(match[1]);
+        }
+        const assets = assetIds.size
+          ? await db.query(
+              "SELECT kind,record_id,body FROM teacher_training_records WHERE owner_id=$1 AND kind='assets' AND record_id=ANY($2::text[])",
+              [ownerId, [...assetIds]],
+            )
+          : { rows: [] };
+        return { header: head.rows[0]?.body, rows: [...selected.rows, ...assets.rows] };
+      }
+    }
     const result = await db.query(
       'SELECT o.body AS owner_body, r.kind, r.record_id, r.body FROM teacher_training_owners o LEFT JOIN teacher_training_records r ON r.owner_id=o.owner_id WHERE o.owner_id=$1',
       [ownerId],
@@ -74,6 +148,20 @@ export class PgTrainingStore implements TrainingStore {
     return decodeRecords(header, rows);
   }
   async update<T>(ownerId: string, mutation: (state: TrainingState) => T): Promise<T> {
+    return this.write(ownerId, mutation);
+  }
+  async updateSession<T>(
+    ownerId: string,
+    sessionId: string,
+    mutation: (state: TrainingState) => T,
+  ): Promise<T> {
+    return this.write(ownerId, mutation, sessionId);
+  }
+  private async write<T>(
+    ownerId: string,
+    mutation: (state: TrainingState) => T,
+    sessionId?: string,
+  ): Promise<T> {
     return this.transaction(async (db) => {
       await db.query(
         `INSERT INTO teacher_training_owners(owner_id, body) VALUES ($1, $2::jsonb)
@@ -83,11 +171,15 @@ export class PgTrainingStore implements TrainingStore {
       await db.query('SELECT body FROM teacher_training_owners WHERE owner_id=$1 FOR UPDATE', [
         ownerId,
       ]);
-      const snapshot = await this.snapshot(db, ownerId);
+      const snapshot = await this.snapshot(db, ownerId, sessionId);
       const state = decodeRecords(snapshot.header, snapshot.rows);
+      const encode = () =>
+        encodeRecords(
+          sessionId && isRecordStorage(snapshot.header) ? { ...state, materials: {} } : state,
+        );
       const before = new Map(
         isRecordStorage(snapshot.header)
-          ? encodeRecords(state).map((row) => [row.kind + ':' + row.record_id, row.body])
+          ? encode().map((row) => [row.kind + ':' + row.record_id, row.body])
           : [],
       );
       const result = mutation(state);
@@ -95,12 +187,17 @@ export class PgTrainingStore implements TrainingStore {
         ownerId,
         recordHeader,
       ]);
-      for (const row of encodeRecords(state))
+      for (const row of encode())
         if (before.get(row.kind + ':' + row.record_id) !== row.body)
           await db.query(
             'INSERT INTO teacher_training_records(owner_id,kind,record_id,body) VALUES ($1,$2,$3,$4::jsonb) ON CONFLICT(owner_id,kind,record_id) DO UPDATE SET body=excluded.body',
             [ownerId, row.kind, row.record_id, row.body],
           );
+      for (const entry of state.studentJournal ?? [])
+        await db.query(
+          'INSERT INTO teacher_training_student_journal(owner_id,session_id,revision,body) VALUES ($1,$2,$3,$4::jsonb)',
+          [ownerId, entry.sessionId, entry.revision, JSON.stringify(entry)],
+        );
       return structuredClone(result);
     });
   }

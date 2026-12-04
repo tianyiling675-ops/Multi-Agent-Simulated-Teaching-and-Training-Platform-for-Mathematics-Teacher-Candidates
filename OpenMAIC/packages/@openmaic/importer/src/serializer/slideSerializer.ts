@@ -23,6 +23,7 @@ import { groupToElement, type NodeToElement } from './groupSerializer';
 import type { Slide, Element } from '../adapter/types';
 import { parseXml } from '../parser/XmlParser';
 import { resolveRelTarget } from '../parser/RelParser';
+import { serializeTiming } from './timingSerializer';
 
 /**
  * Check whether a shape node is a placeholder (has p:ph in nvPr).
@@ -99,6 +100,16 @@ function parseTemplateShapes(spTree: SafeXmlNode): SlideNode[] {
  * Dispatch a slide node to the appropriate serializer and return Element.
  */
 async function nodeToElement(
+  node: SlideNode,
+  ctx: ReturnType<typeof createRenderContext>,
+  order: number,
+  files?: PptxFiles,
+): Promise<Element> {
+  const element = await serializeNode(node, ctx, order, files);
+  (element as Element & { pptxShapeIds?: string[] }).pptxShapeIds = [node.id];
+  return element;
+}
+async function serializeNode(
   node: SlideNode,
   ctx: ReturnType<typeof createRenderContext>,
   order: number,
@@ -259,6 +270,7 @@ export async function slideToSlide(
     layoutElements,
     note: getNoteForSlide(slide, files),
     transition: getTransitionForSlide(slide, files),
+    pptxTiming: serializeTiming(parseXml(files.slides.get(slide.slidePath) ?? '')),
   };
 }
 

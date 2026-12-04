@@ -13,7 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from converter import ADAPTER_VERSION, FILE_LIMIT, ConversionError, convert_document
 
 TIMEOUT = min(65, max(5, int(os.getenv("DOCUMENT_CONVERTER_TIMEOUT", "60"))))
-ADMISSION = threading.BoundedSemaphore(2)
+CONCURRENCY = int(os.getenv("DOCUMENT_CONVERTER_CONCURRENCY", "2"))
+if CONCURRENCY not in (1, 2):
+    raise ValueError("DOCUMENT_CONVERTER_CONCURRENCY must be 1 or 2")
+ADMISSION = threading.BoundedSemaphore(CONCURRENCY)
 
 
 def _worker(connection, payload: bytes, format: str):

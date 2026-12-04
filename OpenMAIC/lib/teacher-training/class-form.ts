@@ -1,4 +1,5 @@
 import type { ClassConfigDraft, Student, TrainingSession } from './contracts';
+import { studentAvatar } from './student-avatars';
 
 export type ClassForm = Pick<
   ClassConfigDraft,
@@ -29,6 +30,7 @@ export function initialStudent(template: ClassForm['template'], index: number): 
   return {
     id: `student_${index + 1}`,
     name: studentNames[index],
+    avatar: studentAvatar({ id: `student_${index + 1}` }),
     priorKnowledge:
       template === 'strong'
         ? '前置知识较熟悉，仍需检查具体理解。'
@@ -51,6 +53,7 @@ export const normalizeClassForm = (form: ClassForm): ClassForm => ({
   ...form,
   students: form.students.map((student) => ({
     ...student,
+    avatar: studentAvatar(student),
     misconceptions: student.misconceptions.map((value) => value.trim()).filter(Boolean),
   })),
 });

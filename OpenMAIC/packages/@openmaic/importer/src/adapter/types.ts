@@ -329,6 +329,7 @@ export interface SlideTransition {
 }
 
 export interface Slide {
+  pptxTiming?: import('../serializer/timingSerializer').SourceTiming;
   fill: Fill;
   elements: Element[];
   layoutElements: Element[];

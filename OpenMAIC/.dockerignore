@@ -4,6 +4,7 @@ node_modules
 
 # build output
 .next
+.next-*
 out
 build
 dist
@@ -15,6 +16,15 @@ dist
 # IDE
 .idea
 .vscode
+.local-logs
+.local-tools
+.worktrees
+.agents
+.codex
+**/__pycache__
+**/.venv
+test-results
+playwright-report
 
 # env & secrets
 .env*

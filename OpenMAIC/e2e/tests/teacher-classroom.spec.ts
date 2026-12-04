@@ -67,7 +67,7 @@ test('PPTX preparation, editor, independent classroom, board and recovery', asyn
   await expect(page).toHaveURL(new RegExp('/sessions/training_.+/classroom'), { timeout: 120_000 });
   const url = page.url();
   const sessionId = url.split('/').at(-2)!;
-  await expect(page.getByLabel('虚拟学生')).toBeVisible();
+  await expect(page.getByLabel('虚拟学生', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '开始课堂', exact: true }).click();
   await expect(page.getByRole('heading', { name: '椭圆的标准方程' })).toBeVisible();
   await expect(
@@ -117,7 +117,7 @@ test('PPTX preparation, editor, independent classroom, board and recovery', asyn
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/teacher-classroom-mobile.png', fullPage: true });
-  await page.getByRole('button', { name: '结束本轮', exact: true }).click();
+  await page.getByRole('button', { name: '结束课堂', exact: true }).click();
   await page.getByRole('button', { name: '确认结束', exact: true }).click();
   await page.getByRole('button', { name: '查看本轮记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '课堂记录', exact: true })).toBeVisible();

@@ -91,6 +91,7 @@ describe('thinking config metadata', () => {
     expect(googleModels).toContain('gemini-3.1-pro-preview');
     expect(googleModels).not.toContain('gemini-3-pro-preview');
     expect(deepseekModels).toEqual([
+      'deepseek-flash',
       'deepseek-v4-pro',
       'deepseek-v4-flash',
       'deepseek-v4-flash-vision-exp',

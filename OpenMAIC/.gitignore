@@ -6,6 +6,9 @@ CLAUDE.local.md
 
 # dependencies
 /node_modules
+/.pnpm-store/
+/.local-tools/
+/.local-logs/
 /openclaw/node_modules
 /openclaw/package-lock.json
 /.pnp
@@ -27,6 +30,7 @@ CLAUDE.local.md
 
 # next.js
 /.next/
+/.next-*/
 /.next-training-acceptance/
 /out/
 

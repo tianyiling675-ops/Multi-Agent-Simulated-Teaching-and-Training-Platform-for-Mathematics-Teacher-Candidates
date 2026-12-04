@@ -1,7 +1,9 @@
-FROM python:3.11-slim
+ARG PYTHON_IMAGE=python:3.11-slim
+FROM ${PYTHON_IMAGE}
+ARG PIP_INDEX_URL=https://pypi.org/simple
 WORKDIR /service
 COPY requirements.lock.txt ./
-RUN pip install --no-cache-dir -r requirements.lock.txt
+RUN pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.lock.txt
 COPY converter.py server.py ./
 RUN useradd --create-home --uid 1002 converter
 USER converter

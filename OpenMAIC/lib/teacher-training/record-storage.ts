@@ -26,7 +26,7 @@ export function encodeRecords(state: TrainingState): StoredRecord[] {
       return { __trainingAsset: digest };
     });
   for (const [kind, values] of Object.entries(state)) {
-    if (kind === 'schemaVersion' || kind === 'events') continue;
+    if (kind === 'schemaVersion' || kind === 'events' || kind === 'studentJournal') continue;
     for (const [record_id, body] of Object.entries(values ?? {}))
       rows.push({ kind, record_id, body: encode(body) });
   }

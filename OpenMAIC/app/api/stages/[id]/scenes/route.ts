@@ -19,6 +19,7 @@
  * fetched). The client treats 400 as a failed pass and retries on the next
  * trigger.
  */
+import { MAX_BATCH_SCENE_IDS } from '@/lib/server/route-limits';
 import type { NextRequest } from 'next/server';
 
 import { isAgentRuntimeConfigured } from '@/lib/config/feature-flags';
@@ -28,9 +29,6 @@ import { ownerJson, ownerNotFound } from '@/lib/server/agent-runtime/route-respo
 import { withRequestOwnerId } from '@/lib/server/agent-runtime/with-owner';
 
 export const runtime = 'nodejs';
-
-/** Upper bound on `ids` — see the file header. */
-export const MAX_BATCH_SCENE_IDS = 200;
 
 /**
  * Scene ids travel the same wire as stage ids, so they face the same driver

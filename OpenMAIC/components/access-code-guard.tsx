@@ -54,7 +54,8 @@ export function AccessCodeGuard({ children }: { children: ReactNode }) {
           }}
         />
       )}
-      {children}
+      {/* Workspace mount effects must run after the access cookie exists. */}
+      {!status.loading && !needsAuth && children}
     </>
   );
 }

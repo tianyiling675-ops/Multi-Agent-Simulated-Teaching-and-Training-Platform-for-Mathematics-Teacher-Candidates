@@ -1,3 +1,4 @@
+import { POLL_INTERVAL_MS, TERMINAL_POLL_INTERVAL_MS } from '@/lib/server/route-limits';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -29,11 +30,7 @@ vi.mock('@/lib/server/agent-runtime/event-notify-bus', () => ({
   }),
 }));
 
-import {
-  GET,
-  POLL_INTERVAL_MS,
-  TERMINAL_POLL_INTERVAL_MS,
-} from '@/app/api/agent/sessions/[id]/events/route';
+import { GET } from '@/app/api/agent/sessions/[id]/events/route';
 
 const terminalEvent = {
   id: 4,

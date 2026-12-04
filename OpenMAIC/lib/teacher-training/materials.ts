@@ -3,6 +3,7 @@ import type { Slide } from '@openmaic/dsl';
 import { TrainingError, type MaterialContent } from './contracts';
 import { slideSchema } from './classroom-contracts';
 import { createHash } from 'node:crypto';
+import { validatePlayback } from './playback';
 
 // Snapshot resources are embedded bytes. Mutable URLs and temporary blob URLs
 // must be resolved by the preparation uploader before a version is confirmed.
@@ -34,7 +35,7 @@ export function validateSnapshot(value: unknown): void {
   }
 }
 export function cleanSlide(slide: Slide): Slide {
-  if (!slideSchema.safeParse(slide).success)
+  if (!slideSchema.safeParse(slide).success || !validatePlayback(slide))
     throw new TrainingError('MATERIAL_INVALID', '页面结构不完整，请核对页面元素。');
   validateSnapshot(slide);
   const ids = new Set<string>();

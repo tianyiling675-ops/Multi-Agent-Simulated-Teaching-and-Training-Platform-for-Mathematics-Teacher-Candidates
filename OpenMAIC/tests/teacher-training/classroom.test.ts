@@ -281,6 +281,7 @@ describe('teacher-owned classroom', () => {
         (c) => c.concept,
       ),
     ).toEqual(['方向']);
+    expect((await f.store.read(f.owner)).classrooms?.[f.session.id].studentStates.lin[0].level).toBe('partial');
     expect(JSON.stringify(await f.service.getSession(f.session.id))).not.toContain('studentStates');
   });
   it('isolates board and turns by session and owner', async () => {
@@ -337,4 +338,28 @@ describe('teacher-owned classroom', () => {
       }),
     ).toThrow();
   });
+});
+
+it('publishes a streaming sentence before the full turn completes and rejects late sentences after teacher interruption', async () => {
+  const f = await fixture();
+  const event = await f.command('call_on', 'lin');
+  const prepared = await f.classroom.prepareResponse(f.session.id, {
+    triggerId: event.event.id,
+    clientRequestId: key(),
+  });
+  await f.classroom.publishSentence(f.session.id, prepared.turn.id, 0, 'a² 是平方。');
+  const first = await f.service.getRuntime(f.session.id);
+  expect(first.events.some((e) => e.payload.text === 'a² 是平方。')).toBe(true);
+  expect(
+    (await f.store.read(f.owner)).classrooms![f.session.id].turns[prepared.turn.id].status,
+  ).toBe('generating');
+  await f.command('interrupt');
+  await expect(
+    f.classroom.publishSentence(f.session.id, prepared.turn.id, 1, '迟到的第二句。'),
+  ).rejects.toMatchObject({ code: 'TURN_CANCELLED' });
+  expect(
+    (await f.service.getRuntime(f.session.id)).events.some(
+      (e) => e.payload.text === '迟到的第二句。',
+    ),
+  ).toBe(false);
 });

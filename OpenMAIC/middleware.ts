@@ -27,7 +27,10 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/access-code/') ||
     pathname === '/api/health' ||
     // This server-to-server endpoint validates its own bridge credential in Node.
-    (pathname === '/api/teacher-training/voice-bridge' && request.method === 'POST')
+    (['/api/teacher-training/voice-bridge', '/api/teacher-training/voice-response-stream'].includes(
+      pathname,
+    ) &&
+      request.method === 'POST')
   ) {
     return NextResponse.next();
   }

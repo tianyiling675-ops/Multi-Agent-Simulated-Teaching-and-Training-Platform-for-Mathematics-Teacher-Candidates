@@ -8,6 +8,20 @@ import type { FaceEvidence } from './face-evidence';
 export interface TrainingStore {
   read(ownerId: string): Promise<TrainingState>;
   update<T>(ownerId: string, mutation: (state: TrainingState) => T): Promise<T>;
+  updateSession?<T>(
+    ownerId: string,
+    sessionId: string,
+    mutation: (state: TrainingState) => T,
+  ): Promise<T>;
+  readStudentHistory(
+    ownerId: string,
+    sessionId: string,
+    after?: number,
+    limit?: number,
+    through?: number,
+  ): Promise<import('./student-runtime-contracts').StudentTransition[]>;
+  listStudentWork(now: number): Promise<{ ownerId: string; sessionId: string }[]>;
+  listTaskWork?(now: number): Promise<{ ownerId: string; sessionId: string }[]>;
   readFaceEvidence(ownerId: string, sessionId: string): Promise<FaceEvidence>;
   updateFaceEvidence(
     ownerId: string,

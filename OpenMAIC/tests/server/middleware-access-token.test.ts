@@ -60,4 +60,16 @@ describe('middleware access-token gate', () => {
     const response = await middleware(apiRequest());
     expect(response.status).toBe(401);
   });
+
+  it.each(['voice-bridge', 'voice-response-stream'])(
+    'passes POST %s to its own secret authentication',
+    async (endpoint) => {
+      const url = `http://localhost/api/teacher-training/${endpoint}`;
+      expect((await middleware(new NextRequest(url, { method: 'POST' }))).status).toBe(200);
+      expect((await middleware(new NextRequest(url, { method: 'GET' }))).status).toBe(401);
+      expect((await middleware(new NextRequest(url + '/other', { method: 'POST' }))).status).toBe(
+        401,
+      );
+    },
+  );
 });

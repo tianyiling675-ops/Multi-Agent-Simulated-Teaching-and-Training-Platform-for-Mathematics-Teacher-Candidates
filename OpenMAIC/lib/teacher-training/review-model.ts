@@ -1,6 +1,7 @@
 import type { Slide } from '@openmaic/dsl';
 import type { ClassroomEvent, SessionDetail } from './contracts';
 import { blankSlide } from './slides';
+import { projectSlide, stepCount } from './playback';
 
 export const classroomEventLabels: Record<string, string> = {
   start: '开始课堂',
@@ -45,16 +46,32 @@ export interface EvidenceRow {
   studentId?: string;
   turnId?: string;
   intent?: 'explain' | 'question' | 'check';
+  intentSource?: 'teacher' | 'default';
   at: string;
   seconds: number;
   pageId: string | null;
   voice?: ClassroomEvent['payload']['voice'];
   rehearsalSeed?: true;
+  timing?: 'publication' | 'voice' | 'estimated-playback' | 'recorded';
+}
+
+export function evidenceTime(event: ClassroomEvent) {
+  const voice = event.payload.voice;
+  if (!voice) return { at: event.receivedAt, timing: 'publication' as const };
+  if (voice.startedAt && Number.isFinite(Date.parse(voice.startedAt)))
+    return { at: voice.startedAt, timing: 'voice' as const };
+  if (voice.endedAt && Number.isFinite(Date.parse(voice.endedAt)) && voice.playedMs !== undefined)
+    return {
+      at: new Date(Date.parse(voice.endedAt) - voice.playedMs).toISOString(),
+      timing: 'estimated-playback' as const,
+    };
+  return { at: event.receivedAt, timing: 'recorded' as const };
 }
 
 /** Pure, read-only evidence projection. Preserve all original event IDs for traceability. */
 export function reviewEvidence(detail: Pick<SessionDetail, 'session' | 'events'>): EvidenceRow[] {
   const rows: EvidenceRow[] = [];
+  const turns = new Map<string, EvidenceRow>();
   let pageId: string | null = null;
   const events = [...detail.events].sort((a, b) => a.seq - b.seq);
   const start = Date.parse(
@@ -62,7 +79,10 @@ export function reviewEvidence(detail: Pick<SessionDetail, 'session' | 'events'>
   );
   for (const event of events) {
     if (event.type === 'page_exposure') pageId = event.payload.pageId ?? null;
-    const previous = rows.at(-1);
+    const turnKey = event.payload.turnId
+      ? `${event.payload.studentId}:${event.payload.turnId}`
+      : undefined;
+    const previous = turnKey ? turns.get(turnKey) : undefined;
     if (
       event.type === 'student_speech' &&
       event.payload.turnId &&
@@ -75,7 +95,8 @@ export function reviewEvidence(detail: Pick<SessionDetail, 'session' | 'events'>
       previous.lastSeq = event.seq;
       continue;
     }
-    rows.push({
+    const time = evidenceTime(event);
+    const row: EvidenceRow = {
       id: event.id,
       seq: event.seq,
       lastSeq: event.seq,
@@ -86,21 +107,16 @@ export function reviewEvidence(detail: Pick<SessionDetail, 'session' | 'events'>
       studentId: event.payload.studentId,
       turnId: event.payload.turnId,
       intent: event.payload.intent,
+      intentSource: event.payload.intentSource,
       at: event.receivedAt,
-      seconds: Math.max(
-        0,
-        Math.floor(
-          (Date.parse(
-            event.payload.voice?.startedAt ?? event.payload.voice?.endedAt ?? event.receivedAt,
-          ) -
-            start) /
-            1000,
-        ),
-      ),
+      seconds: Math.max(0, Math.floor((Date.parse(time.at) - start) / 1000)),
       pageId,
+      timing: time.timing,
       ...(event.payload.rehearsalSeed ? { rehearsalSeed: true } : {}),
       ...(event.payload.voice ? { voice: event.payload.voice } : {}),
-    });
+    };
+    rows.push(row);
+    if (turnKey && event.type === 'student_speech') turns.set(turnKey, row);
   }
   return rows;
 }
@@ -126,10 +142,12 @@ export function evidenceScene(detail: Pick<SessionDetail, 'material' | 'events'>
   let board: Slide = blankSlide('evidence-board');
   let pageId: string | null = null;
   let boardOpen = false;
+  let display: { step?: number; full?: boolean } = {};
   for (const event of [...detail.events].sort((a, b) => a.seq - b.seq)) {
     if (event.seq > cutoff) break;
     if (event.type === 'page_exposure') {
       pageId = event.payload.pageId ?? null;
+      display = { step: event.payload.step, full: event.payload.full };
       boardOpen = false;
     }
     if (event.type === 'board_visibility') boardOpen = !!event.payload.open;
@@ -146,9 +164,23 @@ export function evidenceScene(detail: Pick<SessionDetail, 'material' | 'events'>
       };
     }
   }
+  const page = detail.material.content.pages?.find((page) => page.id === pageId);
   return {
     board,
     boardOpen,
-    page: detail.material.content.pages?.find((page) => page.id === pageId) ?? null,
+    display,
+    page: page
+      ? {
+          ...page,
+          canvas: projectSlide(
+            page.canvas,
+            {
+              step: display.step ?? stepCount(page.canvas),
+              full: display.full ?? display.step === undefined,
+            },
+            true,
+          ),
+        }
+      : null,
   };
 }

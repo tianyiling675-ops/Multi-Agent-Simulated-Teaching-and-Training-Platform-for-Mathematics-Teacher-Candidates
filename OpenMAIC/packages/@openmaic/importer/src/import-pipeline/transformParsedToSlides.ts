@@ -494,10 +494,13 @@ export async function transformParsedToSlides(
       script: item.note || '',
     };
 
+    const sourceIds: Record<string, string[]> = {};
+    let collectSourceIds = false;
     const parseElements = async (elements: Element[]) => {
       const sortedElements = elements.sort((a, b) => a.order - b.order);
 
       for (const el of sortedElements) {
+        const beforeIndex = slide.elements.length;
         const originWidth = el.width || 1;
         const originHeight = el.height || 1;
         const originLeft = el.left;
@@ -1564,12 +1567,30 @@ export async function transformParsedToSlides(
           }));
           await parseElements(elements);
         }
+        const shapeIds = (el as Element & { pptxShapeIds?: string[] }).pptxShapeIds;
+        if (collectSourceIds && shapeIds?.length) {
+          for (const output of slide.elements.slice(beforeIndex))
+            sourceIds[output.id] = [...new Set([...(sourceIds[output.id] ?? []), ...shapeIds])];
+        }
       }
     };
     // layoutElements 先渲染（z-index 小），slide elements 后渲染（z-index 大）
     // 与 PPTX 分层规则一致：slide 层永远在 layout 层上方
     await parseElements(item.layoutElements);
+    collectSourceIds = true;
     await parseElements(item.elements);
+    const timing = (item as unknown as { pptxTiming?: import('../serializer/timingSerializer').SourceTiming }).pptxTiming;
+    if (timing) {
+      const warnings = [...timing.warnings];
+      const bind = (effects: import('../serializer/timingSerializer').TimingEffect[]) => effects.flatMap(({ shapeId, ...effect }) => {
+        const ids = Object.keys(sourceIds).filter((id) => sourceIds[id].includes(shapeId));
+        if (!ids.length) warnings.push(`动画对象 ${shapeId} 未能对应到页面元素`);
+        return ids.map((elementId) => ({ ...effect, elementId }));
+      });
+      const initial = bind(timing.initial);
+      const steps = timing.steps.map(bind);
+      Object.assign(slide, { pptxPlayback: { version: 1, initial, steps, warnings: [...new Set(warnings)], sourceIds } });
+    }
     slides.push(slide);
   }
 

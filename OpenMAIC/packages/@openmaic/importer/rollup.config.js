@@ -16,7 +16,9 @@ const plugins = [
   commonjs(),
   json(),
   typescript({ tsconfig: './tsconfig.json' }),
-  terser(),
+  // The minifier's AST is much larger than its output. Small deployment hosts
+  // may build equivalent, unminified package files and let the app bundle them.
+  ...(process.env.OPENMAIC_LOW_MEMORY_BUILD === '1' ? [] : [terser()]),
   globals({ dirname: false, filename: false }),
   builtins(),
 ];

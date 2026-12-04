@@ -1,4 +1,11 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source(none);
+/* Scan application sources only. Local caches and alternate Next build folders
+   can contain gigabytes of generated text and must never become CSS inputs. */
+@source './**/*.{ts,tsx,js,jsx,mdx}';
+@source '../components/**/*.{ts,tsx,js,jsx}';
+@source '../lib/**/*.{ts,tsx,js,jsx}';
+@source '../packages/@openmaic/editor/src/**/*.{ts,tsx}';
+@source '../packages/@openmaic/renderer/src/**/*.{ts,tsx}';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
 /* Workbench chat (agent workbench surface): scoped .wbchat tokens + prose skin. */

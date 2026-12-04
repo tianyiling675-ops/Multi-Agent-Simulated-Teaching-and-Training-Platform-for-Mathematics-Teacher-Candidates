@@ -48,7 +48,7 @@ Compose 通过 `--env-file .env.local` 将可选 DOCUMENT_CONVERTER_TOKEN 同时
 - GET /health 返回适配器版本、支持格式及公式处理状态。
 - POST /convert/docx、/convert/pdf 接收 application/octet-stream 原文件字节，不接受 URL 或文件系统路径。
 - 单份 8 MiB；PDF 最多80页；转换结果最多10万字符；Word 解压总量64 MiB，单个 XML 8 MiB。
-- 至多两个并发转换；每次转换在独立工作进程执行，默认60秒超时并终止工作进程。
+- 默认至多两个并发转换；2 GB 小服务器可设 `DOCUMENT_CONVERTER_CONCURRENCY=1`，仅接受 1 或 2。每次转换在独立工作进程执行，默认60秒超时并终止工作进程。
 - 错误区分文件损坏、加密、需要 OCR、容量超限、繁忙和超时。混合 PDF 会指出没有提取到文字的页面。
 - 不持久保存上传内容，不写文档正文、文件名或令牌日志。主应用负责身份校验、导入确认、归档及版本保存。
 

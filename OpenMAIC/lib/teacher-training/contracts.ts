@@ -8,6 +8,8 @@ import {
 } from './classroom-contracts';
 import type { PreparationJob } from './preparation-service';
 import { documentConversionSchema } from './document-contracts';
+import { studentAvatarPaths } from './student-avatars';
+import type { ReviewReportRecord } from './report-contracts';
 
 export const SCHEMA_VERSION = 1 as const;
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -98,6 +100,7 @@ export const studentSchema = z
   .object({
     id,
     name: shortText,
+    avatar: z.enum(studentAvatarPaths).optional(),
     priorKnowledge: z.string().max(2000),
     expression: z.enum(['active', 'responsive', 'reserved']),
     misconceptions: z.array(z.string().trim().min(1).max(500)).max(10),
@@ -163,11 +166,22 @@ export const eventSchema = z.discriminatedUnion('type', [
       type: z.literal('teacher_text'),
       text: z.string().trim().min(1).max(10_000),
       intent: z.enum(['explain', 'question', 'check']).optional(),
+      intentSource: z.enum(['teacher', 'default']).optional(),
       utteranceId: requestKey.optional(),
       input: z.enum(['text', 'asr']).optional(),
     })
     .strict(),
-  z.object({ ...eventBase, type: z.literal('page_exposure'), pageId: id }).strict(),
+  z
+    .object({
+      ...eventBase,
+      type: z.literal('page_exposure'),
+      pageId: id,
+      step: revision.optional(),
+      full: z.boolean().optional(),
+      displaySeq: z.number().int().positive().optional(),
+      displayedAt: z.string().datetime().optional(),
+    })
+    .strict(),
   z.object({ ...eventBase, type: z.literal('board_visibility'), open: z.boolean() }).strict(),
   z
     .object({ ...eventBase, type: z.literal('board_operation'), operation: boardOperationSchema })
@@ -269,9 +283,14 @@ export interface ClassroomEvent {
     from?: SessionStatus;
     to?: SessionStatus;
     pageId?: string;
+    step?: number;
+    full?: boolean;
+    displaySeq?: number;
+    displayedAt?: string;
     open?: boolean;
     operation?: BoardOperation;
     intent?: 'explain' | 'question' | 'check';
+    intentSource?: 'teacher' | 'default';
     input?: 'text' | 'asr';
     utteranceId?: string;
     turnId?: string;
@@ -303,6 +322,13 @@ export interface TrainingState {
   classrooms?: Record<string, ClassroomRun>;
   preparations?: Record<string, PreparationJob>;
   classDrafts?: Record<string, ClassConfigDraft>;
+  reviewReports?: Record<string, ReviewReportRecord>;
+  studentRuntimes?: Record<string, import('./student-runtime-contracts').StudentRuntime>;
+  classroomTasks?: Record<string, import('./classroom-task-contracts').ClassroomTaskRuntime>;
+  /** Immutable interpretation rows; source classroom events are never rewritten. */
+  taskHistory?: Record<string, import('./classroom-task-contracts').ClassroomTaskEntry>;
+  /** Transaction-local journal buffer; never encoded into owner records. */
+  studentJournal?: import('./student-runtime-contracts').StudentTransition[];
 }
 export const emptyState = (): TrainingState => ({
   schemaVersion: 1,
@@ -326,6 +352,10 @@ export interface ProjectDetail {
   preparations?: PreparationJob[];
 }
 export interface SessionDetail {
+  studentRuntimeRevision?: number;
+  classroomTaskRevision?: number;
+  classroomTaskCoverage?: { processedSeq: number; desiredSeq: number; failed: boolean };
+  classroomTasks?: import('./classroom-task-contracts').ClassroomTask[];
   session: TrainingSession;
   material: MaterialVersion;
   classConfig: PublicClassConfig;

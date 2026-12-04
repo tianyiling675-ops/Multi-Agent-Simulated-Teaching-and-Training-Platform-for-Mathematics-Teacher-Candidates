@@ -301,6 +301,8 @@ export function TrainingWorkbench({ initialLocation }: { initialLocation: Traini
                   <SessionReview
                     key={w.sessionDetail.session.id}
                     detail={w.sessionDetail}
+                    projectTitle={detail.project.title}
+                    grade={detail.project.grade}
                     disabled={!!busy}
                     onClassroom={w.openClassroom}
                   />

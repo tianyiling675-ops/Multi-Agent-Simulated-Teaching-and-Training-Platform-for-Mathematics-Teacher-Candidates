@@ -5,6 +5,7 @@ import { reactionSchema, type StudentReaction, type StudentTurn } from './classr
 import { appendEvent, classroomRun, find, once } from './service';
 import type { TrainingStore } from './store';
 import { studentVisibleContext } from './student-context';
+import { recordConcepts } from './student-runtime';
 
 const requestSchema = z
   .object({ triggerId: z.string().max(100), clientRequestId: requestKey })
@@ -34,6 +35,67 @@ function publicTurn(turn: StudentTurn) {
   };
 }
 
+function applyTurnChanges(
+  state: import('./contracts').TrainingState,
+  session: import('./contracts').TrainingSession,
+  turn: StudentTurn,
+  lastEventId: string,
+) {
+  if (!turn.studentId || !turn.reaction) return;
+  const sessionId = session.id;
+  const run = classroomRun(state, session.id),
+    reaction = turn.reaction,
+    event = { id: lastEventId };
+  const concepts = Object.hasOwn(run.studentStates, turn.studentId) ? run.studentStates[turn.studentId] : [];
+  Object.defineProperty(run.studentStates, turn.studentId, { value: concepts, writable: true, configurable: true, enumerable: true });
+  const visibleEvents = new Set(
+    state.events[sessionId]
+      .filter(
+        (e) =>
+          e.seq <= turn.cutoff &&
+          ['teacher_text', 'student_speech', 'page_exposure', 'board_operation'].includes(e.type),
+      )
+      .map((e) => e.id),
+  );
+  visibleEvents.add(event.id);
+  const responseEvents = state.events[sessionId]
+    .filter((e) => e.payload.turnId === turn.id)
+    .map((e) => e.id);
+  responseEvents.forEach((id) => visibleEvents.add(id));
+  for (const change of reaction.changes) {
+    const evidenceIds = change.evidenceIds.flatMap((id) =>
+      id === 'current_response' ? responseEvents : [id],
+    );
+    if (!evidenceIds.every((id) => visibleEvents.has(id))) continue;
+    const existing = concepts.find((c) => c.concept === change.concept);
+    if ((existing?.revision ?? 0) !== change.oldRevision) continue;
+    if (change.level === 'demonstrated') {
+      const checked = state.events[sessionId].some(
+        (e) =>
+          evidenceIds.includes(e.id) && e.type === 'teacher_text' && e.payload.intent === 'check',
+      );
+      if (
+        !checked ||
+        !evidenceIds.includes(event.id) ||
+        !['new_example', 'transfer_answer'].includes(change.demonstratedBy) ||
+        reaction.speech.trim().length < 20
+      )
+        continue;
+    }
+    const next = {
+      concept: change.concept,
+      // A generated answer can propose learning, but only the independent
+      // observation verifier may promote a new demonstrated state.
+      level: change.level === 'demonstrated' ? (existing?.level === 'demonstrated' ? 'demonstrated' as const : 'partial' as const) : change.level,
+      revision: change.oldRevision + 1,
+      evidenceIds,
+    };
+    if (existing) Object.assign(existing, next);
+    else concepts.push(next);
+  }
+  recordConcepts(state, sessionId, turn.studentId, concepts);
+}
+
 /** Dedicated training execution: one server-authorized student per call. The
  * learning-mode director / Pi tools never receive a training session handle. */
 export class ClassroomService {
@@ -42,12 +104,12 @@ export class ClassroomService {
     private ownerId: string,
   ) {}
 
-  async react(sessionId: string, input: unknown, generate: StudentGenerator, signal?: AbortSignal) {
+  async prepareResponse(sessionId: string, input: unknown) {
     const body = requestSchema.parse(input);
-    const prepared = await this.store.update(this.ownerId, (state) => {
+    return this.store.update(this.ownerId, (state) => {
       const session = find(state.sessions, sessionId);
       const run = classroomRun(state, sessionId);
-      if (run.voiceCall)
+      if (run.voiceCall || run.voiceRoom)
         throw new TrainingError('VOICE_CALL_ACTIVE', '请先收回实时通话的发言权。', 409);
       const previous = Object.values(run.turns).find((t) => t.requestId === body.clientRequestId);
       if (previous) {
@@ -93,6 +155,60 @@ export class ClassroomService {
       run.turns[turn.id] = turn;
       return { turn, context: studentVisibleContext(state, sessionId, turn) };
     });
+  }
+
+  async publishSentence(sessionId: string, turnId: string, index: number, text: string) {
+    return this.store.update(this.ownerId, (state) => {
+      const session = find(state.sessions, sessionId),
+        run = classroomRun(state, sessionId),
+        turn = find(run.turns, turnId);
+      if (
+        session.status !== 'running' ||
+        turn.epoch !== session.speakerEpoch ||
+        turn.status !== 'generating' ||
+        !turn.studentId
+      )
+        throw new TrainingError('TURN_CANCELLED', '教师已经收回发言。', 409);
+      if ((turn.streamedSentences ?? 0) !== index)
+        throw new TrainingError('DELIVERY_RANGE_INVALID', '句序不连续。');
+      turn.reaction ??= { hands: [], speech: '', changes: [] };
+      turn.reaction.speech += text;
+      turn.committedLength = turn.reaction.speech.length;
+      turn.streamedSentences = index + 1;
+      return appendEvent(
+        state,
+        session,
+        `${turnId}_s${index}`,
+        'student_speech',
+        { text, studentId: turn.studentId, turnId, deliveredLength: turn.committedLength },
+        'student',
+      );
+    });
+  }
+
+  async finishStream(
+    sessionId: string,
+    turnId: string,
+    failed = false,
+    changes: StudentReaction['changes'] = [],
+  ) {
+    return this.store.update(this.ownerId, (state) => {
+      const session = find(state.sessions, sessionId),
+        run = classroomRun(state, sessionId),
+        turn = find(run.turns, turnId);
+      if (turn.epoch !== session.speakerEpoch || turn.status !== 'generating') return;
+      if (!failed && turn.reaction) {
+        turn.reaction.changes = changes;
+        const last = state.events[sessionId].filter((e) => e.payload.turnId === turn.id).at(-1);
+        if (last) applyTurnChanges(state, session, turn, last.id);
+      }
+      turn.status = failed ? 'failed' : 'delivered';
+      run.activeStudentId = null;
+    });
+  }
+
+  async react(sessionId: string, input: unknown, generate: StudentGenerator, signal?: AbortSignal) {
+    const prepared = await this.prepareResponse(sessionId, input);
     if (!prepared.context) return publicTurn(prepared.turn);
     try {
       const reaction = reactionSchema.parse(await generate(prepared.context, signal));
@@ -175,54 +291,7 @@ export class ClassroomService {
         if (body.length === reaction.speech.length) {
           turn.status = 'delivered';
           run.activeStudentId = null;
-          const concepts = (run.studentStates[turn.studentId] ??= []);
-          const visibleEvents = new Set(
-            state.events[sessionId]
-              .filter(
-                (e) =>
-                  e.seq <= turn.cutoff &&
-                  ['teacher_text', 'student_speech', 'page_exposure', 'board_operation'].includes(
-                    e.type,
-                  ),
-              )
-              .map((e) => e.id),
-          );
-          visibleEvents.add(event.id);
-          const responseEvents = state.events[sessionId]
-            .filter((e) => e.payload.turnId === turn.id)
-            .map((e) => e.id);
-          responseEvents.forEach((id) => visibleEvents.add(id));
-          for (const change of reaction.changes) {
-            const evidenceIds = change.evidenceIds.flatMap((id) =>
-              id === 'current_response' ? responseEvents : [id],
-            );
-            if (!evidenceIds.every((id) => visibleEvents.has(id))) continue;
-            const existing = concepts.find((c) => c.concept === change.concept);
-            if ((existing?.revision ?? 0) !== change.oldRevision) continue;
-            if (change.level === 'demonstrated') {
-              const checked = state.events[sessionId].some(
-                (e) =>
-                  evidenceIds.includes(e.id) &&
-                  e.type === 'teacher_text' &&
-                  e.payload.intent === 'check',
-              );
-              if (
-                !checked ||
-                !evidenceIds.includes(event.id) ||
-                !['new_example', 'transfer_answer'].includes(change.demonstratedBy) ||
-                reaction.speech.trim().length < 20
-              )
-                continue;
-            }
-            const next = {
-              concept: change.concept,
-              level: change.level,
-              revision: change.oldRevision + 1,
-              evidenceIds,
-            };
-            if (existing) Object.assign(existing, next);
-            else concepts.push(next);
-          }
+          applyTurnChanges(state, session, turn, event.id);
         }
         return { event, session };
       }),

@@ -1,0 +1,39 @@
+
+ RUN  v4.1.8 D:/OneDrive/文档/ChatGPT/拿去参加计算机程序大赛的项目/OpenMAIC
+
+(node:10540) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:38640) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37412) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:10800) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:26568) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+stderr | tests/ai/llm-thinking-options.test.ts > LLM thinking provider options > records every attempt when a retry is configured, not just the accepted one
+{"timestamp":"2026-11-23T08:48:19.954Z","level":"WARN","tag":"LLM","message":"[test] Validation failed (attempt 1/2), retrying..."}
+
+stderr | tests/ai/llm-thinking-options.test.ts > LLM thinking provider options > records the last attempt even when every attempt fails validation
+{"timestamp":"2026-11-23T08:48:20.017Z","level":"WARN","tag":"LLM","message":"[test] Validation failed (attempt 1/2), retrying..."}
+
+stderr | tests/ai/llm-thinking-options.test.ts > LLM thinking provider options > records the last attempt even when every attempt fails validation
+{"timestamp":"2026-11-23T08:48:20.018Z","level":"WARN","tag":"LLM","message":"[test] Validation failed (attempt 2/2), giving up"}
+
+(node:3564) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:32584) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:37284) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:39340) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:38192) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+···············································································································································································································································-
+
+ Test Files  21 passed | 1 skipped (22)
+      Tests  239 passed | 1 skipped (240)
+   Start at  16:47:56
+   Duration  36.84s (transform 4.04s, setup 412ms, import 23.62s, tests 29.28s, environment 4ms)
+

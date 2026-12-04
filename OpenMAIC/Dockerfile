@@ -1,7 +1,8 @@
-# syntax=docker/dockerfile:1
+# Use Docker's bundled frontend so restricted networks need no frontend download.
+ARG NODE_IMAGE=node:22-alpine
 
 # ---- Stage 1: Base ----
-FROM node:22-alpine AS base
+FROM ${NODE_IMAGE} AS base
 
 ARG ALPINE_MIRROR=""
 ARG NPM_REGISTRY=""
@@ -48,10 +49,10 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 FROM deps AS teacher-voice-deps
 RUN mkdir -p /voice/node_modules && cp -RL node_modules/ws /voice/node_modules/ws
 
-FROM node:22-alpine AS teacher-voice
+FROM ${NODE_IMAGE} AS teacher-voice
 WORKDIR /voice
 COPY --from=teacher-voice-deps /voice/node_modules ./node_modules
-COPY scripts/teacher-voice-gateway.mjs ./
+COPY scripts/teacher-voice-gateway.mjs scripts/teacher-voice-qwen.mjs scripts/teacher-classroom-voice.mjs ./
 USER node
 CMD ["node", "teacher-voice-gateway.mjs"]
 
@@ -89,6 +90,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/packages ./packages
 COPY . .
 
+ARG OPENMAIC_LOW_MEMORY_BUILD=0
+ENV OPENMAIC_LOW_MEMORY_BUILD=$OPENMAIC_LOW_MEMORY_BUILD
+
 # Build the workspace packages (rollup + tsc) here, not inside `pnpm install`,
 # so the deps stage only resolves and links dependencies. The importer's
 # rollup + terser pass is the heaviest step (see #1526). This is the same chain
@@ -99,10 +103,11 @@ COPY . .
 # memory, so it does not by itself prevent a host- or VM-level OOM.
 RUN NODE_OPTIONS=--max-old-space-size=1024 pnpm run build:packages
 
-RUN pnpm build
+ARG BUILD_NODE_OPTIONS=--max-old-space-size=1536
+RUN NODE_OPTIONS=$BUILD_NODE_OPTIONS pnpm build
 
 # ---- Stage 4: Runner ----
-FROM node:22-alpine AS runner
+FROM ${NODE_IMAGE} AS runner
 
 ARG ALPINE_MIRROR=""
 

@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { ZodError } from 'zod';
 import { TrainingError } from './contracts';
 import { trainingOwner } from './identity';
+import { trainingOrigin } from './origin';
 import { TrainingService } from './service';
 import type { TrainingStore } from './store';
 import { getTrainingStore, trainingStorageMode } from './server-store';
-import { trainingVoiceUrl, VoiceService, voiceBridgeRequest } from './voice-service';
+import {
+  trainingVoiceUrl,
+  VoiceService,
+  voiceBridgeRequest,
+  verifyVoiceBridgeSecret,
+} from './voice-service';
 
 const MAX_BODY = 600_000;
 async function readBody(request: Request, limit = MAX_BODY): Promise<unknown> {
@@ -59,20 +65,23 @@ export async function handleTrainingRequest(
   };
   try {
     const method = request.method;
+    if (method === 'POST' && path.length === 1 && path[0] === 'voice-response-stream') {
+      const key = verifyVoiceBridgeSecret(request);
+      const { classroomSentenceResponse } = await import('./sentence-response-service');
+      return await classroomSentenceResponse(
+        request,
+        await resolveStore(),
+        key,
+        await readBody(request, 4096),
+      );
+    }
     if (method === 'POST' && path.length === 1 && path[0] === 'voice-bridge') {
       return respond(await voiceBridgeRequest(request, await readBody(request), resolveStore));
     }
     const ownerId = trainingOwner(request, headers);
     if (method !== 'GET') {
       const origin = request.headers.get('origin');
-      const requestUrl = new URL(request.url);
-      // Next.js may normalize the internal URL to localhost even when the
-      // browser uses 127.0.0.1. Host identifies the authority actually requested
-      // by the browser; do not trust client-supplied forwarding headers here.
-      const host = request.headers.get('host');
-      const expectedOrigin = host
-        ? new URL(`${requestUrl.protocol}//${host}`).origin
-        : requestUrl.origin;
+      const expectedOrigin = trainingOrigin(request);
       if (
         request.headers.get('sec-fetch-site') === 'cross-site' ||
         (origin && origin !== expectedOrigin)
@@ -106,6 +115,58 @@ export async function handleTrainingRequest(
     const store = await resolveStore();
     const service = new TrainingService(store, ownerId);
     const [resource, id, action] = path;
+    if (resource === 'sessions' && path.length === 3 && action === 'tasks' && method === 'GET') {
+      const { readClassroomTaskReview } = await import('./classroom-task-review');
+      return respond(
+        await readClassroomTaskReview(store, ownerId, id, new URL(request.url).searchParams),
+      );
+    }
+    if (
+      resource === 'sessions' &&
+      path.length === 3 &&
+      action === 'task-corrections' &&
+      method === 'POST'
+    ) {
+      const { ClassroomTaskService } = await import('./classroom-task-service');
+      return respond(
+        await new ClassroomTaskService(store, ownerId).correct(id, await readBody(request, 24000)),
+      );
+    }
+    if (
+      method === 'GET' &&
+      resource === 'sessions' &&
+      action === 'student-history' &&
+      path.length === 3
+    ) {
+      const { readStudentRuntimeReview } = await import('./student-runtime-review');
+      return respond(
+        await readStudentRuntimeReview(store, ownerId, id, new URL(request.url).searchParams),
+      );
+    }
+    if (
+      resource === 'sessions' &&
+      action === 'report' &&
+      path.length === 3 &&
+      ['GET', 'POST'].includes(method)
+    ) {
+      const { ReviewReportService } = await import('./report-service');
+      const reports = new ReviewReportService(store, ownerId);
+      if (method === 'GET') return respond(await reports.read(id));
+      const input = await readBody(request, 4096);
+      return respond(
+        await reports.generate(
+          id,
+          input,
+          async (system, prompt, signal) => {
+            const { trainingModel } = await import('./model');
+            const generate = await trainingModel(request, 'chat-adapter');
+            return generate(system, prompt, signal);
+          },
+          request.signal,
+          request.headers.get('x-model') || process.env.DEFAULT_MODEL || 'server-default',
+        ),
+      );
+    }
     if (resource === 'sessions' && action === 'face-evidence' && path.length === 3) {
       const { FaceEvidenceService } = await import('./face-evidence-service');
       const evidence = new FaceEvidenceService(store, ownerId);
@@ -142,6 +203,15 @@ export async function handleTrainingRequest(
       const { compareRehearsal } = await import('./rehearsal-review');
       return respond(await compareRehearsal(store, ownerId, id));
     }
+    if (
+      method === 'GET' &&
+      resource === 'sessions' &&
+      action === 'comparison' &&
+      path.length === 3
+    ) {
+      const { compareProjectSessions } = await import('./rehearsal-review');
+      return respond(await compareProjectSessions(store, ownerId, id));
+    }
     if (method === 'POST' && resource === 'materials' && id === 'extract' && path.length === 2) {
       const { extractTrainingFile } = await import('./extract');
       return respond(await extractTrainingFile(request));
@@ -167,10 +237,18 @@ export async function handleTrainingRequest(
         ? undefined
         : await readBody(request, resource === 'drafts' ? 32 * 1024 * 1024 : MAX_BODY);
     if (method === 'POST') {
+      if (resource === 'sessions' && action === 'react-stream' && path.length === 3) {
+        const { normalSentenceResponse } = await import('./sentence-response-service');
+        return await normalSentenceResponse(request, store, ownerId, id, body, headers);
+      }
+      if (resource === 'sessions' && action === 'classroom-voice-ticket' && path.length === 3)
+        return respond(
+          await new VoiceService(store, ownerId).classroomTicket(id, body, trainingOrigin(request)),
+        );
+      if (resource === 'sessions' && action === 'classroom-voice-release' && path.length === 3)
+        return respond(await new VoiceService(store, ownerId).classroomRelease(id, body));
       if (resource === 'sessions' && action === 'voice-ticket' && path.length === 3) {
-        const url = new URL(request.url);
-        const host = request.headers.get('host');
-        const origin = host ? new URL(`${url.protocol}//${host}`).origin : url.origin;
+        const origin = trainingOrigin(request);
         return respond(await new VoiceService(store, ownerId).ticket(id, body, origin));
       }
       if (resource === 'sessions' && action === 'voice-release' && path.length === 3)

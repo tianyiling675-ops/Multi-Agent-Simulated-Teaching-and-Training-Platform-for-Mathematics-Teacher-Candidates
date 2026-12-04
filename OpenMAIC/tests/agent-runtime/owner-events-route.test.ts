@@ -1,3 +1,8 @@
+import {
+  OWNER_EVENT_POLL_INTERVAL_MS,
+  SSE_HEARTBEAT_INTERVAL_MS,
+  OWNER_EVENT_REPLAY_LIMIT,
+} from '@/lib/server/route-limits';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
@@ -31,12 +36,7 @@ vi.mock('@/lib/server/agent-runtime/event-notify-bus', () => ({
   }),
 }));
 
-import {
-  GET,
-  OWNER_EVENT_POLL_INTERVAL_MS,
-  OWNER_EVENT_REPLAY_LIMIT,
-  SSE_HEARTBEAT_INTERVAL_MS,
-} from '@/app/api/agent/owner-events/route';
+import { GET } from '@/app/api/agent/owner-events/route';
 
 function call(lastEventId?: { header?: string; query?: string }) {
   const query = lastEventId?.query ? `?lastEventId=${lastEventId.query}` : '';

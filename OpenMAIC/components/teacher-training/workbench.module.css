@@ -924,6 +924,48 @@
   background: #f7f8f3;
   border-top: 1px solid var(--line);
 }
+.avatarPicker {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.avatarPicker legend {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.avatarOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shell .avatarOptions button {
+  position: relative;
+  padding: 4px;
+  border-radius: 50%;
+  min-height: 0;
+}
+.shell .avatarOptions button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--sage);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.avatarOptionImage {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+.avatarSelected {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  border-radius: 50%;
+  background: #fffefa;
+  color: var(--accent);
+}
 .classEditor > .cardActions {
   margin-top: 23px;
 }
@@ -1709,4 +1751,63 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
   gap: 8px;
   overflow-wrap: anywhere;
+}
+.reviewTabs {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+  margin-top: 18px;
+  margin-bottom: 16px;
+}
+.shell .reviewTabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 8px 2px;
+}
+.shell .reviewTabs button[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.reviewTabs > span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.savedAnalysis {
+  background: #f3f5ee;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 14px;
+  margin-block: 12px;
+}
+.savedAnalysis > div {
+  margin-top: 14px;
+}
+@media print {
+  .shell {
+    display: block;
+    min-height: 0;
+    background: white;
+    font-size: 11px;
+  }
+  .shell > aside,
+  .shell button,
+  .reviewTabs,
+  .rounds,
+  .steps,
+  .records > .sectionTitle {
+    display: none !important;
+  }
+  .shell [data-review-overview][hidden] {
+    display: block !important;
+  }
+  .reviewColumns {
+    display: none !important;
+  }
+  .review {
+    break-before: avoid;
+  }
 }
