@@ -27,3 +27,43 @@ it('updates one PostgreSQL classroom while retaining immutable materials, assets
   expect(state.materials.m.content.sources[0].originalData?.length).toBeGreaterThan(4096);
  }finally{await pg.close();}
 });
+
+it('skips loading large material assets on readSession/updateSession when includeAssets is false while preserving assets and voice receipts',async()=>{
+ const pg=new PGlite(); await ensureTrainingSchema(pg as TrainingQueryable);
+ const queries:string[]=[];
+ const tracked:TrainingQueryable={
+  query(sql,params){queries.push(sql);return (pg as TrainingQueryable).query(sql,params);},
+ };
+ const store=new PgTrainingStore(tracked,(work)=>pg.transaction((tx)=>work({
+  query(sql,params){queries.push(sql);return (tx as TrainingQueryable).query(sql,params);},
+ })));
+ try{
+  await store.update('owner',(s)=>{
+   s.materials.m={id:'m',content:{...emptyMaterial(),pages:[{id:'p',title:'Page',source:'uploaded',canvas:blankSlide('slide')}],sources:[{name:'original.pptx',format:'pptx',originalText:'',originalData:'data:application/octet-stream;base64,'+'B'.repeat(4096)}]}} as never;
+   s.sessions.s={id:'s',status:'running',materialVersionId:'m',classConfigVersionId:'c',seq:0,revision:0,speakerEpoch:0} as never;
+   s.classes.c={id:'c',students:[]} as never;
+   s.classrooms ??= {};
+   s.classrooms.s={board:blankSlide('board'),boardOpen:false,hands:[],turns:{},studentStates:{},voiceRoom:{id:'room-1',epoch:0,claimed:true,participation:'proactive',contentVersion:0,floorEpoch:0,students:{},outputs:{}}} as never;
+   s.receipts['room-select:room-1:cmd-1']={fingerprint:'h1',result:{ok:true}};
+   s.events.s=[];
+  });
+  queries.length=0;
+  const slim=await store.readSession('owner','s',{includeAssets:false});
+  expect(slim.sessions.s.id).toBe('s');
+  expect(slim.receipts['room-select:room-1:cmd-1']?.fingerprint).toBe('h1');
+  expect(slim.materials.m.content.sources[0].originalData).toBe('');
+  expect(queries.some((sql)=>sql.includes("kind='assets'"))).toBe(false);
+  expect(queries.some((sql)=>sql.includes('FOR UPDATE'))).toBe(false);
+
+  queries.length=0;
+  await store.updateSession('owner','s',(s)=>{
+   s.sessions.s.revision++;
+  },{includeAssets:false,includeMaterial:false});
+  expect(queries.some((sql)=>sql.includes("kind='assets'"))).toBe(false);
+  expect(queries.some((sql)=>sql.includes('UPDATE teacher_training_owners'))).toBe(false);
+
+  const full=await store.read('owner');
+  expect(full.sessions.s.revision).toBe(1);
+  expect(full.materials.m.content.sources[0].originalData).toBe('data:application/octet-stream;base64,'+'B'.repeat(4096));
+ }finally{await pg.close();}
+});

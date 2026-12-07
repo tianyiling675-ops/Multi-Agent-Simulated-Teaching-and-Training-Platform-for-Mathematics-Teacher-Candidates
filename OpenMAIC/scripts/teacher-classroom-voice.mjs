@@ -74,9 +74,12 @@ export function connectClassroomVoiceClient(
     saveFailed = false;
   let writes = Promise.resolve(),
     controls = Promise.resolve(),
+    playbackWrites = Promise.resolve(),
     syncTask,
     planController;
   let currentInput, currentOutput, wakeDrain, wakePlayback, plannedInput, intervention;
+  let pendingCallOn, queuedCallOnStudentId;
+  let draftInFlight = false;
   let supportsHold = false;
   let supportsSentences = false;
   let lastQuestionHands;
@@ -124,6 +127,11 @@ export function connectClassroomVoiceClient(
   const control = (action, body) => {
     const task = controls.then(() => api(action, body));
     controls = task.catch(() => {});
+    return task;
+  };
+  const playbackControl = (action, body) => {
+    const task = playbackWrites.then(() => api(action, body));
+    playbackWrites = task.catch(() => {});
     return task;
   };
   const identity = (active) => ({
@@ -190,6 +198,7 @@ export function connectClassroomVoiceClient(
   function cancelPlan() {
     planController?.abort();
     planController = undefined;
+    if (pendingCallOn?.stage === 'planning') pendingCallOn = undefined;
   }
   function cut(active = currentOutput, rebuild = true) {
     if (!active || active.cut) return;
@@ -209,6 +218,7 @@ export function connectClassroomVoiceClient(
     }
   }
   function revoke() {
+    queuedCallOnStudentId = undefined;
     if (intervention) {
       clearTimeout(intervention.timer);
       intervention.controller?.abort();
@@ -597,6 +607,47 @@ export function connectClassroomVoiceClient(
   }
   const observations = new Map();
   let draftTimer, floorTimer;
+  function flushDraft(input) {
+    if (draftInFlight || draining || currentInput !== input) return;
+    const body = input.pendingDraft;
+    if (!body || input.flushedDraftRevision === body.revision) return;
+    const revision = body.revision;
+    input.flushedDraftRevision = revision;
+    draftInFlight = true;
+    void control('room-draft', body)
+      .then((result) => {
+        if (!result.accepted || draining || currentInput !== input) return;
+        send(client, { type: 'hands', students: result.hands ?? [] });
+        if (
+          (currentOutput?.draftRevision !== undefined &&
+            !currentOutput.overlap &&
+            currentOutput.draftRevision !== revision) ||
+          [...workers.values()].some(
+            (w) =>
+              w.request?.output.draftRevision !== undefined &&
+              w.request.output.draftRevision !== revision,
+          )
+        )
+          if (!intervention) revoke();
+        for (const worker of workers.values()) {
+          if (!worker.ready || worker.failed) continue;
+          enqueueObservation(worker, input, revision);
+        }
+      })
+      .catch(() => fail('课堂讲话快照未能同步。'))
+      .finally(() => {
+        draftInFlight = false;
+        if (
+          !draining &&
+          currentInput === input &&
+          input.pendingDraft &&
+          input.pendingDraft.revision > revision &&
+          !draftTimer
+        ) {
+          flushDraft(input);
+        }
+      });
+  }
   function publishPreview(input, force = false) {
     if (snapshot?.participation !== 'proactive' || draining || currentInput !== input) return;
     const signature = JSON.stringify([input.confirmed ?? '', input.tentative ?? '', input.stopped]);
@@ -617,36 +668,17 @@ export function connectClassroomVoiceClient(
       stopped: input.stopped,
       final: input.final,
     };
+    if (input.stopped && draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = undefined;
+    }
     if (draftTimer) return;
     // Throttle rather than debounce: continuous speech must not starve observation.
     // Coalesce partial ASR without repeatedly aborting a model that is still reasoning.
     draftTimer = setTimeout(
       () => {
         draftTimer = undefined;
-        if (draining || currentInput !== input) return;
-        const body = input.pendingDraft;
-        const revision = body.revision;
-        void control('room-draft', body)
-          .then((result) => {
-            if (!result.accepted || draining || currentInput !== input) return;
-            send(client, { type: 'hands', students: result.hands ?? [] });
-            if (
-              (currentOutput?.draftRevision !== undefined &&
-                !currentOutput.overlap &&
-                currentOutput.draftRevision !== revision) ||
-              [...workers.values()].some(
-                (w) =>
-                  w.request?.output.draftRevision !== undefined &&
-                  w.request.output.draftRevision !== revision,
-              )
-            )
-              if (!intervention) revoke();
-            for (const worker of workers.values()) {
-              if (!worker.ready || worker.failed) continue;
-              enqueueObservation(worker, input, revision);
-            }
-          })
-          .catch(() => fail('课堂讲话快照未能同步。'));
+        flushDraft(input);
       },
       input.stopped ? 0 : 250,
     );
@@ -802,11 +834,24 @@ export function connectClassroomVoiceClient(
     try {
       await writes;
       await controls;
-      const selected = workers.get(snapshot.selectedStudentId);
-      if (snapshot.participation === 'reactive' && selected && !selected.ready && !selected.failed)
-        await selected.whenReady;
+      const targetStudentId =
+        snapshot.calledStudentId ??
+        (snapshot.participation === 'reactive' ? snapshot.selectedStudentId : undefined);
+      const selected = targetStudentId ? workers.get(targetStudentId) : undefined;
+      if (selected && !selected.ready && !selected.failed) await selected.whenReady;
       if (controller.signal.aborted || draining || displayPending || currentInput !== input) return;
-      await Promise.all([...workers.values()].map((w) => w.statusWrite));
+      if (selected && selected.failed) {
+        send(client, {
+          type: 'notice',
+          message: '这位学生语音连接刚中断，请稍后重试或点击重试该学生。',
+        });
+        send(client, { type: 'ready' });
+        return;
+      }
+      await (selected
+        ? selected.statusWrite
+        : Promise.all([...workers.values()].map((w) => w.statusWrite)));
+      if (controller.signal.aborted || draining || displayPending || currentInput !== input) return;
       const proposal = await api(
         'room-plan',
         { inputId: input.id, responseId: randomUUID(), ...(streaming ? { streaming: true } : {}) },
@@ -820,7 +865,18 @@ export function connectClassroomVoiceClient(
         return;
       }
       const worker = workers.get(proposal.output.studentId);
-      if (!worker?.ready || worker.failed) return;
+      if (!worker?.ready || worker.failed) {
+        void api('room-finish-output', {
+          responseId: proposal.output.id,
+          epoch: proposal.output.epoch,
+        }).catch(() => {});
+        send(client, {
+          type: 'notice',
+          message: '该学生语音连接尚未就绪，请稍后重试。',
+        });
+        send(client, { type: 'ready' });
+        return;
+      }
       status(worker, 'thinking');
       if (streamResponse && supportsSentences) {
         const active = {
@@ -862,6 +918,10 @@ export function connectClassroomVoiceClient(
         );
         send(client, { type: 'notice', message: '本次参与判断未完成，学生继续听讲。' });
         send(client, { type: 'ready' });
+      }
+    } finally {
+      if (planController === controller && pendingCallOn?.stage === 'planning') {
+        pendingCallOn = undefined;
       }
     }
   }
@@ -1429,6 +1489,7 @@ export function connectClassroomVoiceClient(
         for (const output of outputs.values()) clearTimeout(output.timeout);
         await writes;
         await controls;
+        await playbackWrites;
         await Promise.allSettled([...workers.values()].map((worker) => worker.statusWrite));
         if (claimed)
           await api('room-close').catch(() => {
@@ -1577,7 +1638,7 @@ export function connectClassroomVoiceClient(
         message.sequence > 0 &&
         ['preparing', 'playing', 'holding', 'idle'].includes(message.phase)
       )
-        void control('room-playback', {
+        void playbackControl('room-playback', {
           responseId: message.id,
           studentId: message.studentId,
           epoch: message.epoch,
@@ -1645,30 +1706,66 @@ export function connectClassroomVoiceClient(
         return;
       }
       const selected = workers.get(message.studentId);
-      if (
-        snapshot.selectedStudentId === message.studentId &&
-        (selected.request || (selected.output && !selected.output.cut && !selected.output.recorded))
-      ) {
+      const alreadyTargeted =
+        queuedCallOnStudentId === message.studentId ||
+        (!queuedCallOnStudentId && pendingCallOn?.studentId === message.studentId) ||
+        (snapshot.selectedStudentId === message.studentId &&
+          (selected.request || (selected.output && !selected.output.cut && !selected.output.recorded)));
+      if (alreadyTargeted) {
         send(client, { type: 'selected', studentId: message.studentId });
         send(client, { type: 'notice', message: '这位学生正在回答，请稍候；无需重复点名。' });
         return;
       }
-      revoke();
-      if (selected.failed)
-        openWorker(snapshot.students.find((student) => student.id === message.studentId));
-      void control('room-select', { studentId: message.studentId, commandId: randomUUID() })
-        .then(async (next) => {
-          snapshot = next;
-          send(client, { type: 'selected', studentId: message.studentId });
-          send(client, { type: 'saved' });
-          if (currentInput?.final && currentInput.stopped) void plan(currentInput);
-          else if (!currentInput)
-            send(client, {
-              type: 'notice',
-              message: '已点名，当前语音连接尚未收到问题。若刚刚重连，请再说一遍问题。',
-            });
-        })
-        .catch(() => send(client, { type: 'notice', message: '本次点名未成功，请重试。' }));
+      if (pendingCallOn?.stage === 'selecting') {
+        revoke();
+        queuedCallOnStudentId = message.studentId;
+        return;
+      }
+      const runCallOn = (studentId) => {
+        const target = workers.get(studentId);
+        if (!target || draining) return;
+        revoke();
+        if (target.failed)
+          openWorker(snapshot.students.find((student) => student.id === studentId));
+        pendingCallOn = { studentId, stage: 'selecting' };
+        void control('room-select', { studentId, commandId: randomUUID() })
+          .then(async (next) => {
+            snapshot = next;
+            if (queuedCallOnStudentId && !draining) {
+              const nextStudentId = queuedCallOnStudentId;
+              queuedCallOnStudentId = undefined;
+              pendingCallOn = undefined;
+              if (nextStudentId !== studentId) {
+                runCallOn(nextStudentId);
+                return;
+              }
+            }
+            send(client, { type: 'selected', studentId });
+            send(client, { type: 'saved' });
+            if (currentInput?.final && currentInput.stopped) {
+              pendingCallOn = { studentId, stage: 'planning' };
+              void plan(currentInput);
+            } else {
+              pendingCallOn = undefined;
+              if (!currentInput)
+                send(client, {
+                  type: 'notice',
+                  message: '已点名，当前语音连接尚未收到问题。若刚刚重连，请再说一遍问题。',
+                });
+            }
+          })
+          .catch(() => {
+            const nextStudentId = queuedCallOnStudentId;
+            queuedCallOnStudentId = undefined;
+            pendingCallOn = undefined;
+            if (nextStudentId && !draining) {
+              runCallOn(nextStudentId);
+              return;
+            }
+            send(client, { type: 'notice', message: '本次点名未成功，请重试。' });
+          });
+      };
+      runCallOn(message.studentId);
     }
     if (message.type === 'retry-student' && workers.get(message.studentId)?.failed) {
       void synchronize()

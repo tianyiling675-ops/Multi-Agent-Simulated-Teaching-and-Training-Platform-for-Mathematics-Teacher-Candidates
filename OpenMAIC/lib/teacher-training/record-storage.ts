@@ -46,6 +46,7 @@ export function encodeRecords(state: TrainingState): StoredRecord[] {
 export function decodeRecords(
   header: unknown,
   rows: { kind?: string; record_id?: string; body?: unknown }[],
+  options?: { omitAssets?: boolean },
 ): TrainingState {
   if (!isRecordStorage(header)) return decodeState(header);
   const state = emptyState();
@@ -58,9 +59,9 @@ export function decodeRecords(
     if (!value || typeof value !== 'object') return value;
     const object = value as Record<string, unknown>;
     if (typeof object.__trainingAsset === 'string') {
-      if (!assets.has(object.__trainingAsset))
-        throw new TrainingError('ASSET_MISSING', '材料资源缺失，请检查存储。', 503);
-      return assets.get(object.__trainingAsset);
+      if (assets.has(object.__trainingAsset)) return assets.get(object.__trainingAsset);
+      if (options?.omitAssets) return '';
+      throw new TrainingError('ASSET_MISSING', '材料资源缺失，请检查存储。', 503);
     }
     return Object.fromEntries(Object.entries(object).map(([key, entry]) => [key, restore(entry)]));
   };

@@ -2094,3 +2094,80 @@ it('emits an omni fallback packet instead of traditional LLM+TTS when local fine
   }
   await f.api('room-close');
 });
+
+it('deduplicates repeated roll calls while room-select is in flight and preserves generation', async () => {
+  const f = await gateway(3, { participation: 'proactive', bridgeDelayMs: 60 });
+  f.say('不等式呢？');
+  await vi.waitFor(async () =>
+    expect((await f.runtime()).events.some((event) => event.type === 'teacher_text')).toBe(true),
+  );
+  for (let i = 0; i < 5; i++) {
+    f.client.receive({ type: 'call-on', studentId: 's0' });
+  }
+  await vi.waitFor(() => expect(f.generated('s0')).toBe(1));
+  const events = (await f.runtime()).events.filter((event) => event.type === 'call_on');
+  expect(events).toHaveLength(1);
+  expect(events[0].payload.studentId).toBe('s0');
+  expect(f.client.sent.some((packet) => packet.message?.includes('无需重复点名'))).toBe(true);
+  await f.close();
+});
+
+it('coalesces rapid student switches while room-select is in flight to only the latest target', async () => {
+  const f = await gateway(3, { participation: 'proactive', bridgeDelayMs: 60 });
+  f.say('这题怎么证明？');
+  await vi.waitFor(async () =>
+    expect((await f.runtime()).events.some((event) => event.type === 'teacher_text')).toBe(true),
+  );
+  f.client.receive({ type: 'call-on', studentId: 's0' });
+  f.client.receive({ type: 'call-on', studentId: 's1' });
+  f.client.receive({ type: 'call-on', studentId: 's2' });
+  await vi.waitFor(() => expect(f.generated('s2')).toBe(1));
+  const calledIds = (await f.runtime()).events
+    .filter((event) => event.type === 'call_on')
+    .map((event) => event.payload.studentId);
+  expect(calledIds).toEqual(['s0', 's2']);
+  expect(f.generated('s1')).toBe(0);
+  await f.close();
+});
+
+it('waits for a reconnecting student worker on proactive roll call instead of silently dropping it', async () => {
+  const f = await gateway(2, { participation: 'proactive' });
+  f.say('请说明等号成立条件。');
+  await vi.waitFor(async () =>
+    expect((await f.runtime()).events.some((event) => event.type === 'teacher_text')).toBe(true),
+  );
+  f.worker('s0').emit('error', new Error('transient disconnect'));
+  await vi.waitFor(() =>
+    expect(f.client.sent.some((packet) => packet.message?.includes('连接中断'))).toBe(true),
+  );
+  f.client.receive({ type: 'call-on', studentId: 's0' });
+  await vi.waitFor(() => expect(f.generated('s0')).toBe(1));
+  await f.close();
+});
+
+it('handles room-sync and room-check-output via readSession without acquiring owner write locks', async () => {
+  const f = await fixture(2, 'reactive');
+  await f.api('room-claim', { origin });
+  await f.api('room-status', { studentId: 's0', phase: 'listening' });
+  await f.api('room-select', { studentId: 's0', commandId: randomUUID() });
+  const inputId = await f.input('什么是均值不等式？');
+  const plan = await f.api('room-plan', { inputId, responseId: randomUUID() });
+  const updateSpy = vi.spyOn(f.store, 'update');
+  const updateSessionSpy = vi.spyOn(f.store, 'updateSession');
+  const readSessionSpy = vi.spyOn(f.store, 'readSession');
+  try {
+    await f.api('room-sync');
+    await f.api('room-check-output', {
+      responseId: plan.output.id,
+      epoch: plan.output.epoch,
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(updateSessionSpy).not.toHaveBeenCalled();
+    expect(readSessionSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    updateSpy.mockRestore();
+    updateSessionSpy.mockRestore();
+    readSessionSpy.mockRestore();
+  }
+  await f.api('room-close');
+});

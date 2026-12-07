@@ -511,7 +511,9 @@ export class TrainingService {
   }
 
   async getSession(id: string): Promise<SessionDetail> {
-    const state = await this.store.read(this.ownerId);
+    const state = this.store.readSession
+      ? await this.store.readSession(this.ownerId, id)
+      : await this.store.read(this.ownerId);
     const session = find(state.sessions, id);
     return {
       session,
@@ -539,7 +541,12 @@ export class TrainingService {
   }
 
   async getRuntime(id: string) {
-    const state = await this.store.read(this.ownerId);
+    const state = this.store.readSession
+      ? await this.store.readSession(this.ownerId, id, {
+          includeMaterial: false,
+          includeAssets: false,
+        })
+      : await this.store.read(this.ownerId);
     return {
       session: find(state.sessions, id),
       events: find(state.events, id),
@@ -549,7 +556,7 @@ export class TrainingService {
 
   async command(id: string, input: unknown) {
     const body = commandSchema.parse(input);
-    return this.store.update(this.ownerId, (state) => {
+    const runCommand = (state: TrainingState) => {
       const session = find(state.sessions, id);
       const receiptKey = `event:${id}:${body.clientEventId}`;
       const duplicate = Boolean(state.receipts[receiptKey]);
@@ -607,7 +614,13 @@ export class TrainingService {
         return { session, event, accepted: true };
       });
       return { ...result, duplicate };
-    });
+    };
+    return body.command !== 'start' && this.store.updateSession
+      ? this.store.updateSession(this.ownerId, id, runCommand, {
+          includeAssets: false,
+          includeMaterial: false,
+        })
+      : this.store.update(this.ownerId, runCommand);
   }
 
   async submitEvent(id: string, input: unknown) {
@@ -713,7 +726,10 @@ export class TrainingService {
       };
     };
     return this.store.updateSession
-      ? this.store.updateSession(this.ownerId, id, mutation)
+      ? this.store.updateSession(this.ownerId, id, mutation, {
+          includeAssets: false,
+          includeMaterial: body.type === 'page_exposure',
+        })
       : this.store.update(this.ownerId, mutation);
   }
 }

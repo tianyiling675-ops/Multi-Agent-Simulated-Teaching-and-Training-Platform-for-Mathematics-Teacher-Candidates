@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { TrainingStore } from './store';
+import type { SessionStorageOptions, TrainingStore } from './store';
 import {
   encodeRecords,
   decodeRecords,
@@ -121,7 +121,99 @@ export class SqliteTrainingStore implements TrainingStore {
       throw error;
     }
   }
-  private snapshot(ownerId: string) {
+  private snapshot(ownerId: string, sessionId?: string, options?: SessionStorageOptions) {
+    if (sessionId) {
+      const head = this.db
+        .prepare('SELECT body FROM teacher_training_owners WHERE owner_id=?')
+        .get(ownerId);
+      if (isRecordStorage(head?.body)) {
+        const includeMaterial = options?.includeMaterial !== false;
+        const includeAssets = options?.includeAssets !== false;
+        const selected = this.db
+          .prepare(
+            `SELECT kind,record_id,body FROM teacher_training_records
+            WHERE owner_id=? AND (
+              (kind IN ('sessions','classrooms','studentRuntimes','classroomTasks','assistantCoaches') AND record_id=?)
+              OR (kind='taskHistory' AND substr(record_id,1,length(?)+1)=?||':')
+              OR (kind='classes' AND record_id=(SELECT json_extract(body,'$.classConfigVersionId') FROM teacher_training_records WHERE owner_id=? AND kind='sessions' AND record_id=?))
+              OR (kind='events' AND substr(record_id,1,length(?)+1)=?||':')
+              OR (kind='receipts' AND substr(record_id,1,length(?)+7)='event:'||?||':')${
+                includeMaterial
+                  ? "\n              OR (kind='materials' AND record_id=(SELECT json_extract(body,'$.materialVersionId') FROM teacher_training_records WHERE owner_id=? AND kind='sessions' AND record_id=?))"
+                  : ''
+              }
+            )`,
+          )
+          .all(
+            ...(includeMaterial
+              ? [
+                  ownerId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  ownerId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  ownerId,
+                  sessionId,
+                ]
+              : [
+                  ownerId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  ownerId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                  sessionId,
+                ]),
+          );
+        const classroomRow = selected.find(
+          (row) => row.kind === 'classrooms' && row.record_id === sessionId,
+        );
+        const roomId = classroomRow
+          ? ((JSON.parse(classroomRow.body) as { voiceRoom?: { id?: unknown } }).voiceRoom?.id)
+          : undefined;
+        const voiceReceipts =
+          typeof roomId === 'string' && roomId.length > 0
+            ? this.db
+                .prepare(
+                  `SELECT kind,record_id,body FROM teacher_training_records
+                  WHERE owner_id=? AND kind='receipts'
+                    AND (substr(record_id,1,length(?))=? OR substr(record_id,1,length(?))=?)`,
+                )
+                .all(
+                  ownerId,
+                  `room-select:${roomId}:`,
+                  `room-select:${roomId}:`,
+                  `room-record:${roomId}:`,
+                  `room-record:${roomId}:`,
+                )
+            : [];
+        const assetIds = new Set<string>();
+        for (const row of selected) {
+          if (!includeAssets && row.kind === 'materials') continue;
+          for (const match of row.body.matchAll(/"__trainingAsset"\s*:\s*"([a-f0-9]{64})"/g))
+            assetIds.add(match[1]);
+        }
+        const assets = assetIds.size
+          ? [...assetIds].flatMap((id) => {
+              const row = this.db
+                .prepare(
+                  "SELECT kind,record_id,body FROM teacher_training_records WHERE owner_id=? AND kind='assets' AND record_id=?",
+                )
+                .all(ownerId, id);
+              return row;
+            })
+          : [];
+        return { header: head?.body, rows: [...selected, ...voiceReceipts, ...assets] };
+      }
+    }
     const rows = this.db
       .prepare(
         'SELECT o.body AS owner_body, r.kind, r.record_id, r.body FROM teacher_training_owners o LEFT JOIN teacher_training_records r ON r.owner_id=o.owner_id WHERE o.owner_id=?',
@@ -133,26 +225,55 @@ export class SqliteTrainingStore implements TrainingStore {
     const { header, rows } = this.snapshot(ownerId);
     return decodeRecords(header, rows);
   }
+  async readSession(
+    ownerId: string,
+    sessionId: string,
+    options?: SessionStorageOptions,
+  ): Promise<TrainingState> {
+    const { header, rows } = this.snapshot(ownerId, sessionId, options);
+    return decodeRecords(header, rows, { omitAssets: options?.includeAssets === false });
+  }
   async update<T>(ownerId: string, mutation: (state: TrainingState) => T): Promise<T> {
+    return this.write(ownerId, mutation);
+  }
+  async updateSession<T>(
+    ownerId: string,
+    sessionId: string,
+    mutation: (state: TrainingState) => T,
+    options?: SessionStorageOptions,
+  ): Promise<T> {
+    return this.write(ownerId, mutation, sessionId, options);
+  }
+  private write<T>(
+    ownerId: string,
+    mutation: (state: TrainingState) => T,
+    sessionId?: string,
+    options?: SessionStorageOptions,
+  ): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const snapshot = this.snapshot(ownerId);
-      const state = decodeRecords(snapshot.header, snapshot.rows);
+      const snapshot = this.snapshot(ownerId, sessionId, options);
+      const recordStorage = isRecordStorage(snapshot.header);
+      const state = decodeRecords(snapshot.header, snapshot.rows, {
+        omitAssets: options?.includeAssets === false,
+      });
+      const encode = () =>
+        encodeRecords(sessionId && recordStorage ? { ...state, materials: {} } : state);
       const before = new Map(
-        isRecordStorage(snapshot.header)
-          ? encodeRecords(state).map((row) => [row.kind + ':' + row.record_id, row.body])
-          : [],
+        recordStorage ? encode().map((row) => [row.kind + ':' + row.record_id, row.body]) : [],
       );
       const result = mutation(state);
-      this.db
-        .prepare(
-          'INSERT INTO teacher_training_owners(owner_id,body) VALUES (?,?) ON CONFLICT(owner_id) DO UPDATE SET body=excluded.body',
-        )
-        .run(ownerId, recordHeader);
+      if (!recordStorage) {
+        this.db
+          .prepare(
+            'INSERT INTO teacher_training_owners(owner_id,body) VALUES (?,?) ON CONFLICT(owner_id) DO UPDATE SET body=excluded.body',
+          )
+          .run(ownerId, recordHeader);
+      }
       const upsert = this.db.prepare(
         'INSERT INTO teacher_training_records(owner_id,kind,record_id,body) VALUES (?,?,?,?) ON CONFLICT(owner_id,kind,record_id) DO UPDATE SET body=excluded.body',
       );
-      for (const row of encodeRecords(state))
+      for (const row of encode())
         if (before.get(row.kind + ':' + row.record_id) !== row.body)
           upsert.run(ownerId, row.kind, row.record_id, row.body);
       for (const entry of state.studentJournal ?? [])

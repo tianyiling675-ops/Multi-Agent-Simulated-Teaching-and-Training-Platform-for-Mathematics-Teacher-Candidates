@@ -1,5 +1,5 @@
 import { emptyState, type TrainingState } from './contracts';
-import type { TrainingStore } from './store';
+import type { SessionStorageOptions, TrainingStore } from './store';
 import { encodeRecords, decodeRecords, isRecordStorage, recordHeader } from './record-storage';
 import { emptyFaceEvidence, type FaceEvidence } from './face-evidence';
 
@@ -114,12 +114,19 @@ export class PgTrainingStore implements TrainingStore {
       return next;
     });
   }
-  private async snapshot(db: TrainingQueryable, ownerId: string, sessionId?: string) {
+  private async snapshot(
+    db: TrainingQueryable,
+    ownerId: string,
+    sessionId?: string,
+    options?: SessionStorageOptions,
+  ) {
     if (sessionId) {
       const head = await db.query('SELECT body FROM teacher_training_owners WHERE owner_id=$1', [
         ownerId,
       ]);
       if (isRecordStorage(head.rows[0]?.body)) {
+        const includeMaterial = options?.includeMaterial !== false;
+        const includeAssets = options?.includeAssets !== false;
         const selected = await db.query(
           `SELECT kind,record_id,body FROM teacher_training_records
           WHERE owner_id=$1 AND (
@@ -127,13 +134,32 @@ export class PgTrainingStore implements TrainingStore {
             OR (kind='taskHistory' AND left(record_id,length($2)+1)=$2||':')
             OR (kind='classes' AND record_id=(SELECT body->>'classConfigVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))
             OR (kind='events' AND left(record_id,length($2)+1)=$2||':')
-            OR (kind='receipts' AND left(record_id,length($2)+7)='event:'||$2||':')
-            OR (kind='materials' AND record_id=(SELECT body->>'materialVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))
+            OR (kind='receipts' AND left(record_id,length($2)+7)='event:'||$2||':')${
+              includeMaterial
+                ? "\n            OR (kind='materials' AND record_id=(SELECT body->>'materialVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))"
+                : ''
+            }
           )`,
           [ownerId, sessionId],
         );
+        const classroomRow = selected.rows.find(
+          (row) => row.kind === 'classrooms' && row.record_id === sessionId,
+        );
+        const roomId = (
+          classroomRow?.body as { voiceRoom?: { id?: unknown } } | undefined
+        )?.voiceRoom?.id;
+        const voiceReceipts =
+          typeof roomId === 'string' && roomId.length > 0
+            ? await db.query(
+                `SELECT kind,record_id,body FROM teacher_training_records
+                WHERE owner_id=$1 AND kind='receipts'
+                  AND (left(record_id,length($2))=$2 OR left(record_id,length($3))=$3)`,
+                [ownerId, `room-select:${roomId}:`, `room-record:${roomId}:`],
+              )
+            : { rows: [] };
         const assetIds = new Set<string>();
         for (const row of selected.rows) {
+          if (!includeAssets && row.kind === 'materials') continue;
           for (const match of JSON.stringify(row.body).matchAll(
             /"__trainingAsset"\s*:\s*"([a-f0-9]{64})"/g,
           ))
@@ -145,7 +171,10 @@ export class PgTrainingStore implements TrainingStore {
               [ownerId, [...assetIds]],
             )
           : { rows: [] };
-        return { header: head.rows[0]?.body, rows: [...selected.rows, ...assets.rows] };
+        return {
+          header: head.rows[0]?.body,
+          rows: [...selected.rows, ...voiceReceipts.rows, ...assets.rows],
+        };
       }
     }
     const result = await db.query(
@@ -158,6 +187,10 @@ export class PgTrainingStore implements TrainingStore {
     const { header, rows } = await this.snapshot(this.db, ownerId);
     return decodeRecords(header, rows);
   }
+  async readSession(ownerId: string, sessionId: string, options?: SessionStorageOptions) {
+    const { header, rows } = await this.snapshot(this.db, ownerId, sessionId, options);
+    return decodeRecords(header, rows, { omitAssets: options?.includeAssets === false });
+  }
   async update<T>(ownerId: string, mutation: (state: TrainingState) => T): Promise<T> {
     return this.write(ownerId, mutation);
   }
@@ -165,13 +198,15 @@ export class PgTrainingStore implements TrainingStore {
     ownerId: string,
     sessionId: string,
     mutation: (state: TrainingState) => T,
+    options?: SessionStorageOptions,
   ): Promise<T> {
-    return this.write(ownerId, mutation, sessionId);
+    return this.write(ownerId, mutation, sessionId, options);
   }
   private async write<T>(
     ownerId: string,
     mutation: (state: TrainingState) => T,
     sessionId?: string,
+    options?: SessionStorageOptions,
   ): Promise<T> {
     return this.transaction(async (db) => {
       await db.query(
@@ -182,22 +217,23 @@ export class PgTrainingStore implements TrainingStore {
       await db.query('SELECT body FROM teacher_training_owners WHERE owner_id=$1 FOR UPDATE', [
         ownerId,
       ]);
-      const snapshot = await this.snapshot(db, ownerId, sessionId);
-      const state = decodeRecords(snapshot.header, snapshot.rows);
+      const snapshot = await this.snapshot(db, ownerId, sessionId, options);
+      const recordStorage = isRecordStorage(snapshot.header);
+      const state = decodeRecords(snapshot.header, snapshot.rows, {
+        omitAssets: options?.includeAssets === false,
+      });
       const encode = () =>
-        encodeRecords(
-          sessionId && isRecordStorage(snapshot.header) ? { ...state, materials: {} } : state,
-        );
+        encodeRecords(sessionId && recordStorage ? { ...state, materials: {} } : state);
       const before = new Map(
-        isRecordStorage(snapshot.header)
-          ? encode().map((row) => [row.kind + ':' + row.record_id, row.body])
-          : [],
+        recordStorage ? encode().map((row) => [row.kind + ':' + row.record_id, row.body]) : [],
       );
       const result = mutation(state);
-      await db.query('UPDATE teacher_training_owners SET body=$2::jsonb WHERE owner_id=$1', [
-        ownerId,
-        recordHeader,
-      ]);
+      if (!recordStorage) {
+        await db.query('UPDATE teacher_training_owners SET body=$2::jsonb WHERE owner_id=$1', [
+          ownerId,
+          recordHeader,
+        ]);
+      }
       for (const row of encode())
         if (before.get(row.kind + ':' + row.record_id) !== row.body)
           await db.query(

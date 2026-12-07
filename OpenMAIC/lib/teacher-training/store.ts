@@ -1,17 +1,30 @@
 import { emptyState, TrainingError, type TrainingState } from './contracts';
 import type { FaceEvidence } from './face-evidence';
 
+export interface SessionStorageOptions {
+  /** Skip loading large content-addressed material assets (e.g. slide images). */
+  includeAssets?: boolean;
+  /** Skip loading the immutable material record when only runtime/events are needed. */
+  includeMaterial?: boolean;
+}
+
 /** Mutators are synchronous and pure apart from modifying their supplied snapshot.
  * A backend must serialize a whole owner's mutation and commit it atomically.
  * No model, network or asset work may be performed while holding this transaction.
  */
 export interface TrainingStore {
   read(ownerId: string): Promise<TrainingState>;
+  readSession?(
+    ownerId: string,
+    sessionId: string,
+    options?: SessionStorageOptions,
+  ): Promise<TrainingState>;
   update<T>(ownerId: string, mutation: (state: TrainingState) => T): Promise<T>;
   updateSession?<T>(
     ownerId: string,
     sessionId: string,
     mutation: (state: TrainingState) => T,
+    options?: SessionStorageOptions,
   ): Promise<T>;
   readStudentHistory(
     ownerId: string,

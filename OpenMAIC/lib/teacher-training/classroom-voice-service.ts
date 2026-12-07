@@ -269,6 +269,30 @@ function snapshot(state: TrainingState, grant: Grant) {
   };
 }
 
+function readVoiceSession(
+  store: TrainingStore,
+  grant: Pick<Grant, 'owner' | 'sessionId'>,
+  includeMaterial = true,
+) {
+  return store.readSession
+    ? store.readSession(grant.owner, grant.sessionId, { includeAssets: false, includeMaterial })
+    : store.read(grant.owner);
+}
+
+function updateVoiceSession<T>(
+  store: TrainingStore,
+  grant: Pick<Grant, 'owner' | 'sessionId'>,
+  mutation: (state: TrainingState) => T,
+  includeMaterial = true,
+) {
+  return store.updateSession
+    ? store.updateSession(grant.owner, grant.sessionId, mutation, {
+        includeAssets: false,
+        includeMaterial,
+      })
+    : store.update(grant.owner, mutation);
+}
+
 export async function classroomVoiceTicket(
   store: TrainingStore,
   owner: string,
@@ -279,40 +303,45 @@ export async function classroomVoiceTicket(
   key: string,
 ) {
   const body = ticketInput.parse(input);
-  const grant = await store.update(owner, (state) => {
-    const session = find(state.sessions, sessionId);
-    if (session.status !== 'running')
-      throw new TrainingError('SESSION_STATE_CONFLICT', '请先开始课堂。', 409);
-    const run = classroomRun(state, sessionId);
-    if (run.voiceRoom?.id !== body.clientRequestId) {
-      cancelStudentTurns(state, session);
-      const roster = find(state.classes, session.classConfigVersionId).students;
-      run.voiceRoom = {
-        id: body.clientRequestId,
-        epoch: session.speakerEpoch,
-        claimed: false,
-        participation: body.participation,
-        contentVersion: session.seq,
-        floorEpoch: 0,
-        students: Object.fromEntries(
-          roster.map((s) => [s.id, { phase: 'connecting' as const, heardSeq: 0 }]),
-        ),
-        outputs: {},
+  const grant = await updateVoiceSession(
+    store,
+    { owner, sessionId },
+    (state) => {
+      const session = find(state.sessions, sessionId);
+      if (session.status !== 'running')
+        throw new TrainingError('SESSION_STATE_CONFLICT', '请先开始课堂。', 409);
+      const run = classroomRun(state, sessionId);
+      if (run.voiceRoom?.id !== body.clientRequestId) {
+        cancelStudentTurns(state, session);
+        const roster = find(state.classes, session.classConfigVersionId).students;
+        run.voiceRoom = {
+          id: body.clientRequestId,
+          epoch: session.speakerEpoch,
+          claimed: false,
+          participation: body.participation,
+          contentVersion: session.seq,
+          floorEpoch: 0,
+          students: Object.fromEntries(
+            roster.map((s) => [s.id, { phase: 'connecting' as const, heardSeq: 0 }]),
+          ),
+          outputs: {},
+        };
+        session.revision++;
+      } else if (run.voiceRoom.participation !== body.participation) {
+        throw new TrainingError('IDEMPOTENCY_CONFLICT', '同一连接不能更换参与方式。', 409);
+      }
+      return {
+        protocol: 'classroom-v2' as const,
+        owner,
+        sessionId,
+        roomId: run.voiceRoom.id,
+        epoch: run.voiceRoom.epoch,
+        origin,
+        expires: Date.now() + 30000,
       };
-      session.revision++;
-    } else if (run.voiceRoom.participation !== body.participation) {
-      throw new TrainingError('IDEMPOTENCY_CONFLICT', '同一连接不能更换参与方式。', 409);
-    }
-    return {
-      protocol: 'classroom-v2' as const,
-      owner,
-      sessionId,
-      roomId: run.voiceRoom.id,
-      epoch: run.voiceRoom.epoch,
-      origin,
-      expires: Date.now() + 30000,
-    };
-  });
+    },
+    false,
+  );
   const payload = Buffer.from(JSON.stringify(grant)).toString('base64url');
   return { url, ticket: `${payload}.${mac(payload, key)}` };
 }
@@ -483,7 +512,7 @@ async function observeStudent(
   request: Request,
 ) {
   const startedAt = Date.now();
-  const state = await store.read(grant.owner);
+  const state = await readVoiceSession(store, grant, true);
   const { room, session } = member(state, grant, message.studentId);
   const draft = room.draft;
   if (
@@ -534,7 +563,7 @@ async function observeStudent(
       const remainingMs = 10_000 - (Date.now() - startedAt);
       if (attempt > 0) {
         if (request.signal.aborted || remainingMs < 3_000) break;
-        const latestState = await store.read(grant.owner);
+        const latestState = await readVoiceSession(store, grant, false);
         const latestRoom = latestState.classrooms?.[session.id]?.voiceRoom;
         if (
           !latestRoom?.draft ||
@@ -584,7 +613,10 @@ async function observeStudent(
     }
     if (!result) throw lastError ?? new Error('observation_failed');
     const open = result.decision === 'keep' || result.decision === 'revise';
-    return store.update(grant.owner, (latest) => {
+    return updateVoiceSession(
+      store,
+      grant,
+      (latest) => {
       const current = active(latest, grant);
       const nowDraft = current.room.draft;
       const existing = current.room.thoughts?.[message.studentId];
@@ -642,7 +674,7 @@ async function observeStudent(
         questionHands: questionHands(current.room),
         outputId: current.room.output?.id ?? null,
       };
-    });
+    }, false);
   } catch (error) {
     if (request.signal.aborted) throw error;
     const classified = classifyObserveError(error);
@@ -656,22 +688,27 @@ async function observeStudent(
         elapsedMs: Date.now() - startedAt,
       }),
     );
-    return store.update(grant.owner, (latest) => {
-      const current = active(latest, grant);
-      // Failed revalidation must not silently become a quiet, valid observation.
-      current.room.observationErrors ??= {};
-      if (
-        current.room.draft?.inputId === draft.inputId &&
-        current.room.draft.revision === draft.revision
-      )
-        current.room.observationErrors[message.studentId] = classified.reason;
-      return {
-        accepted: false,
-        failed: true,
-        failureReason: classified.reason,
-        hands: visibleHands(current.room),
-      };
-    });
+    return updateVoiceSession(
+      store,
+      grant,
+      (latest) => {
+        const current = active(latest, grant);
+        // Failed revalidation must not silently become a quiet, valid observation.
+        current.room.observationErrors ??= {};
+        if (
+          current.room.draft?.inputId === draft.inputId &&
+          current.room.draft.revision === draft.revision
+        )
+          current.room.observationErrors[message.studentId] = classified.reason;
+        return {
+          accepted: false,
+          failed: true,
+          failureReason: classified.reason,
+          hands: visibleHands(current.room),
+        };
+      },
+      false,
+    );
   }
 }
 
@@ -708,38 +745,72 @@ export async function classroomVoiceBridge(
   const message = bridgeSchema.parse(input);
   const grant = readGrant(message.ticket, key);
   if (message.action === 'room-warm') {
-    active(await store.read(grant.owner), grant);
+    active(await readVoiceSession(store, grant, false), grant);
     return { ready: await warmControl(request) };
+  }
+  if (message.action === 'room-sync') {
+    return snapshot(await readVoiceSession(store, grant, true), grant);
+  }
+  if (message.action === 'room-check-output') {
+    const { room } = active(await readVoiceSession(store, grant, false), grant);
+    const output = room.output;
+    if (
+      !output ||
+      output.id !== message.responseId ||
+      output.epoch !== message.epoch ||
+      output.epoch !== room.floorEpoch ||
+      (output.version !== room.contentVersion &&
+        !(
+          output.resumedAfter === room.inputId && room.intervention?.status === 'acknowledgement'
+        )) ||
+      room.intervention?.status === 'pending' ||
+      (output.draftRevision !== undefined &&
+        !output.overlap &&
+        !(
+          output.resumedAfter === room.inputId && room.intervention?.status === 'acknowledgement'
+        ) &&
+        (room.draft?.revision !== output.draftRevision ||
+          (!room.draft.stopped && !output.overlap))) ||
+      output.expiresAt <= Date.now() ||
+      room.blocked
+    )
+      throw new TrainingError('FLOOR_REVOKED', '发言授权已失效。', 409);
+    return { active: true };
   }
   if (message.action === 'room-observe') return observeStudent(store, grant, message, request);
   if (message.action === 'room-judge') {
-    const start = await store.update(grant.owner, (state) => {
-      const { room, session } = active(state, grant);
-      const decision = room.intervention;
-      if (
-        !decision ||
-        decision.id !== message.decisionId ||
-        decision.status === 'interrupt' ||
-        decision.revision >= message.revision ||
-        decision.expiresAt <= Date.now() ||
-        room.output?.id !== decision.responseId ||
-        room.floorEpoch !== decision.epoch
-      )
-        return null;
-      decision.revision = message.revision;
-      decision.status = 'pending';
-      return {
-        decision: structuredClone(decision),
-        overlap: room.output.overlap,
-        currentStudent: state.classes[session.classConfigVersionId].students
-          .filter((s) => s.id === room.output?.studentId)
-          .map((s) => ({ id: s.id, name: s.name })),
-        events: state.events[session.id]
-          .filter((e) => ['teacher_text', 'student_speech'].includes(e.type))
-          .slice(-8)
-          .map((e) => ({ type: e.type, text: e.payload.text, studentId: e.payload.studentId })),
-      };
-    });
+    const start = await updateVoiceSession(
+      store,
+      grant,
+      (state) => {
+        const { room, session } = active(state, grant);
+        const decision = room.intervention;
+        if (
+          !decision ||
+          decision.id !== message.decisionId ||
+          decision.status === 'interrupt' ||
+          decision.revision >= message.revision ||
+          decision.expiresAt <= Date.now() ||
+          room.output?.id !== decision.responseId ||
+          room.floorEpoch !== decision.epoch
+        )
+          return null;
+        decision.revision = message.revision;
+        decision.status = 'pending';
+        return {
+          decision: structuredClone(decision),
+          overlap: room.output.overlap,
+          currentStudent: state.classes[session.classConfigVersionId].students
+            .filter((s) => s.id === room.output?.studentId)
+            .map((s) => ({ id: s.id, name: s.name })),
+          events: state.events[session.id]
+            .filter((e) => ['teacher_text', 'student_speech'].includes(e.type))
+            .slice(-8)
+            .map((e) => ({ type: e.type, text: e.payload.text, studentId: e.payload.studentId })),
+        };
+      },
+      false,
+    );
     if (!start) return { accepted: false };
     let kind = 'interrupt';
     let fallback = false;
@@ -766,43 +837,51 @@ export async function classroomVoiceBridge(
       fallback = true;
       /* Bounded failure yields the floor to the teacher. */
     }
-    return store.update(grant.owner, (state) => {
-      const { room, run } = active(state, grant);
-      const d = room.intervention;
-      if (
-        !d ||
-        d.id !== start.decision.id ||
-        d.revision !== message.revision ||
-        room.output?.id !== d.responseId ||
-        room.floorEpoch !== d.epoch
-      )
-        return { accepted: false };
-      const allow =
-        Date.now() < d.expiresAt &&
-        message.final &&
-        (kind === 'acknowledgement' || (kind === 'not_addressed' && start.overlap));
-      if (!message.final && kind !== 'interrupt' && Date.now() < d.expiresAt)
-        return { accepted: true, status: 'pending' };
-      if (allow) {
-        d.status = 'acknowledgement';
-        room.output.resumedAfter = d.inputId;
-        room.output.version = room.contentVersion;
-        return {
-          accepted: true,
-          status: 'acknowledgement',
-          responseId: d.responseId,
-          epoch: d.epoch,
-        };
-      }
-      d.status = 'interrupt';
-      room.floorEpoch++;
-      delete room.output;
-      run.activeStudentId = null;
-      return { accepted: true, status: 'interrupt', fallback };
-    });
+    return updateVoiceSession(
+      store,
+      grant,
+      (state) => {
+        const { room, run } = active(state, grant);
+        const d = room.intervention;
+        if (
+          !d ||
+          d.id !== start.decision.id ||
+          d.revision !== message.revision ||
+          room.output?.id !== d.responseId ||
+          room.floorEpoch !== d.epoch
+        )
+          return { accepted: false };
+        const allow =
+          Date.now() < d.expiresAt &&
+          message.final &&
+          (kind === 'acknowledgement' || (kind === 'not_addressed' && start.overlap));
+        if (!message.final && kind !== 'interrupt' && Date.now() < d.expiresAt)
+          return { accepted: true, status: 'pending' };
+        if (allow) {
+          d.status = 'acknowledgement';
+          room.output.resumedAfter = d.inputId;
+          room.output.version = room.contentVersion;
+          return {
+            accepted: true,
+            status: 'acknowledgement',
+            responseId: d.responseId,
+            epoch: d.epoch,
+          };
+        }
+        d.status = 'interrupt';
+        room.floorEpoch++;
+        delete room.output;
+        run.activeStudentId = null;
+        return { accepted: true, status: 'interrupt', fallback };
+      },
+      false,
+    );
   }
   if (message.action === 'room-plan' && message.streaming)
-    return store.update(grant.owner, (state) => {
+    return updateVoiceSession(
+      store,
+      grant,
+      (state) => {
       const { room, run } = active(state, grant);
       const draft = room.draft;
       if (
@@ -871,7 +950,7 @@ export async function classroomVoiceBridge(
       };
     });
   if (message.action === 'room-plan') {
-    const state = await store.read(grant.owner);
+    const state = await readVoiceSession(store, grant, true);
     const { room, session } = active(state, grant);
     const version = room.contentVersion;
     const floorEpoch = room.floorEpoch;
@@ -942,7 +1021,7 @@ export async function classroomVoiceBridge(
       candidates = results.flatMap((r) => (r.status === 'fulfilled' && r.value ? [r.value] : []));
     }
     // Model calls finish outside the owner transaction. Version and lease are checked atomically.
-    return store.update(grant.owner, (latest) => {
+    return updateVoiceSession(store, grant, (latest) => {
       const current = active(latest, grant);
       if (
         current.room.blocked ||
@@ -1010,10 +1089,9 @@ export async function classroomVoiceBridge(
       };
     });
   }
+  const needsMaterial = message.action === 'room-claim' || message.action === 'room-select';
   const updateRoom = <T>(mutation: (state: TrainingState) => T) =>
-    (message.action === 'room-status' || message.action === 'room-playback') && store.updateSession
-      ? store.updateSession(grant.owner, grant.sessionId, mutation)
-      : store.update(grant.owner, mutation);
+    updateVoiceSession(store, grant, mutation, needsMaterial);
   return updateRoom((state) => {
     if (message.action === 'room-claim') {
       if (grant.origin !== message.origin || Date.now() > grant.expires)
@@ -1038,7 +1116,6 @@ export async function classroomVoiceBridge(
       }
       return { finished: true };
     }
-    if (message.action === 'room-sync') return snapshot(state, grant);
     if (message.action === 'room-close') {
       cancelStudentTurns(state, session);
       session.revision++;
@@ -1126,31 +1203,6 @@ export async function classroomVoiceBridge(
           message.heardSeq,
         );
       return { accepted: true };
-    }
-    if (message.action === 'room-check-output') {
-      const output = room.output;
-      if (
-        !output ||
-        output.id !== message.responseId ||
-        output.epoch !== message.epoch ||
-        output.epoch !== room.floorEpoch ||
-        (output.version !== room.contentVersion &&
-          !(
-            output.resumedAfter === room.inputId && room.intervention?.status === 'acknowledgement'
-          )) ||
-        room.intervention?.status === 'pending' ||
-        (output.draftRevision !== undefined &&
-          !output.overlap &&
-          !(
-            output.resumedAfter === room.inputId && room.intervention?.status === 'acknowledgement'
-          ) &&
-          (room.draft?.revision !== output.draftRevision ||
-            (!room.draft.stopped && !output.overlap))) ||
-        output.expiresAt <= Date.now() ||
-        room.blocked
-      )
-        throw new TrainingError('FLOOR_REVOKED', '发言授权已失效。', 409);
-      return { active: true };
     }
     if (message.action === 'room-select') {
       member(state, grant, message.studentId);
@@ -1292,12 +1344,14 @@ export async function authorizeClassroomSentence(
     const thought = room.thoughts?.[output.studentId];
     return {
       studentId: output.studentId,
-      system: instructions(state, grant, output.studentId),
+      system: extend ? instructions(state, grant, output.studentId) : '',
       purpose:
         output.intentId && thought?.id === output.intentId
           ? `用学生身份提出这个尚未解决的疑问：${thought.reason}`
           : '用学生身份简短回应老师最新的问题或点名。',
     };
   };
-  return extend ? store.update(grant.owner, check) : check(await store.read(grant.owner));
+  return extend
+    ? updateVoiceSession(store, grant, check, true)
+    : check(await readVoiceSession(store, grant, false));
 }

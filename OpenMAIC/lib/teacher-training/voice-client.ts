@@ -9,6 +9,7 @@ export interface VoiceStatus {
   microphoneMuted?: boolean;
   understanding?: 'checking' | 'ready' | 'unavailable';
   studentId?: string;
+  callingStudentId?: string;
   hands?: string[];
   questionHands?: string[];
   playback?: { studentId: string; phase: 'preparing' | 'playing' | 'holding' };
@@ -70,6 +71,14 @@ export function openTeacherVoice(
   let displayReadyWanted = false;
   let retainedDisplayOutput: string | undefined;
   let deferredCallStudent: string | undefined;
+  let pendingCall: { studentId: string; sentAt: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  const clearPendingCall = (clearUi = true) => {
+    if (pendingCall) {
+      clearTimeout(pendingCall.timer);
+      pendingCall = undefined;
+    }
+    if (clearUi && !closed) callbacks.update({ callingStudentId: undefined });
+  };
   const textRequests = new Map<
     string,
     { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
@@ -119,6 +128,7 @@ export function openTeacherVoice(
   function stop(error?: string) {
     if (closing) return closing;
     closed = true;
+    clearPendingCall(false);
     for (const request of textRequests.values()) {
       clearTimeout(request.timer);
       request.reject(new Error('语音连接已结束，补充文字尚未确认保存。'));
@@ -253,17 +263,20 @@ export function openTeacherVoice(
             });
           break;
         case 'roster':
-          if (Array.isArray(message.students))
-            callbacks.update({
-              students: Object.fromEntries(
-                message.students
-                  .filter(
-                    (s): s is { id: string; phase: NonNullable<VoiceStatus['students']>[string] } =>
-                      typeof s !== 'string',
-                  )
-                  .map((s) => [s.id, s.phase]),
-              ),
-            });
+          if (Array.isArray(message.students)) {
+            const students = Object.fromEntries(
+              message.students
+                .filter(
+                  (s): s is { id: string; phase: NonNullable<VoiceStatus['students']>[string] } =>
+                    typeof s !== 'string',
+                )
+                .map((s) => [s.id, s.phase]),
+            );
+            const callingPhase = pendingCall ? students[pendingCall.studentId] : undefined;
+            if (callingPhase && callingPhase !== 'listening' && callingPhase !== 'connecting')
+              clearPendingCall(true);
+            callbacks.update({ students });
+          }
           break;
         case 'selected':
           floorRevoked = false;
@@ -272,6 +285,7 @@ export function openTeacherVoice(
         case 'ready': {
           const firstReady = !ready;
           ready = true;
+          clearPendingCall(true);
           if (firstReady && displayPending) {
             send({ type: 'display-pending', seq: displaySequence });
             if (displayReadyWanted) send({ type: 'display-ready', seq: displaySequence });
@@ -307,6 +321,7 @@ export function openTeacherVoice(
               });
           }
           playbackHeld = false;
+          clearPendingCall(true);
           if (message.id) playback.start(message.id);
           callbacks.update({
             phase: 'thinking',
@@ -361,7 +376,10 @@ export function openTeacherVoice(
           callbacks.saved();
           break;
         case 'notice':
-          if (message.message) callbacks.notice(message.message);
+          if (message.message) {
+            if (!message.message.includes('无需重复点名')) clearPendingCall(true);
+            callbacks.notice(message.message);
+          }
           break;
         case 'error':
           void stop(message.message ?? '实时语音暂不可用。');
@@ -495,12 +513,24 @@ export function openTeacherVoice(
       if (closed) return;
       if (displayPending) {
         deferredCallStudent = studentId;
+        callbacks.update({ callingStudentId: studentId });
+        return;
+      }
+      if (pendingCall?.studentId === studentId && Date.now() - pendingCall.sentAt < 2500) {
+        callbacks.notice('已点名这位学生，正在准备回答，请稍候。');
         return;
       }
       if (playback.id && responseIdentities.get(playback.id)?.studentId === studentId) {
         send({ type: 'call-on', studentId });
         return;
       }
+      clearPendingCall(false);
+      pendingCall = {
+        studentId,
+        sentAt: Date.now(),
+        timer: setTimeout(() => clearPendingCall(true), 8000),
+      };
+      callbacks.update({ callingStudentId: studentId });
       floorRevoked = true;
       playback.stop();
       send({ type: 'call-on', studentId });
@@ -532,6 +562,7 @@ export function openTeacherVoice(
     },
     interrupt() {
       if (closed) return;
+      clearPendingCall(true);
       floorRevoked = true;
       send({ type: 'interrupt', ...(playback.id ? { id: playback.id } : {}) });
       playback.stop();

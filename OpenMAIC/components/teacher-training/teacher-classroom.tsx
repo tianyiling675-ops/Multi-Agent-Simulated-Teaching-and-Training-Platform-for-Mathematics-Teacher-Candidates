@@ -448,6 +448,8 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
                     else if (playback === 'holding') label = '正在听老师说…';
                     else if (playback === 'preparing' || rosterPhase === 'thinking')
                       label = '正在组织回答…';
+                    else if (voiceCall?.callingStudentId === student.id)
+                      label = '已点名，正在准备…';
                     else if (!voiceCall && activeSpeaker === student.id) label = '正在作答';
                     else if (raised) label = hasQuestion ? '举手 · 有疑问' : '举手 · 想说说看';
                     return (
@@ -463,6 +465,11 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
                         }
                         aria-label={`点名${student.name}`}
                         aria-describedby={`student-status-${student.id}`}
+                        aria-busy={
+                          voiceCall?.callingStudentId === student.id ||
+                          rosterPhase === 'thinking' ||
+                          playback === 'preparing'
+                        }
                         data-hand={raised}
                         data-speaking={speaking}
                         onClick={() => callStudent(student.id)}

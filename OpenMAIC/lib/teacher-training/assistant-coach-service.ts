@@ -153,7 +153,7 @@ function write<T>(
   mutation: (state: TrainingState) => T,
 ) {
   return store.updateSession
-    ? store.updateSession(owner, sessionId, mutation)
+    ? store.updateSession(owner, sessionId, mutation, { includeAssets: false })
     : store.update(owner, mutation);
 }
 
@@ -180,7 +180,12 @@ export class AssistantCoachService {
   ) {}
 
   async read(sessionId: string, afterRevision = 0) {
-    const state = await this.store.read(this.owner);
+    const state = this.store.readSession
+      ? await this.store.readSession(this.owner, sessionId, {
+          includeMaterial: false,
+          includeAssets: false,
+        })
+      : await this.store.read(this.owner);
     find(state.sessions, sessionId);
     return assistantHintsView(state, sessionId, afterRevision);
   }
