@@ -4,6 +4,11 @@ import { getTrainingStore } from './server-store';
 import { ClassroomTaskService, type TaskRecognizer } from './classroom-task-service';
 import { taskRecognizer } from './classroom-task-generator';
 import {
+  AssistantCoachService,
+  assistantCoachGenerator,
+  type AssistantCoachGenerator,
+} from './assistant-coach-service';
+import {
   StudentObservationService,
   type ObservationGenerator,
 } from './student-observation-service';
@@ -49,6 +54,7 @@ export function startStudentObservationRunner(
     store?: () => Promise<TrainingStore>;
     generator?: () => Promise<ObservationGenerator>;
     taskGenerator?: () => Promise<TaskRecognizer>;
+    assistantGenerator?: () => Promise<AssistantCoachGenerator>;
     intervalMs?: number;
   } = {},
 ) {
@@ -61,15 +67,18 @@ export function startStudentObservationRunner(
       if (
         !options.generator &&
         !options.taskGenerator &&
+        !options.assistantGenerator &&
         !process.env.DEFAULT_MODEL &&
         !getStageRoute('student-observation') &&
-        !getStageRoute('classroom-task')
+        !getStageRoute('classroom-task') &&
+        !getStageRoute('teacher-interaction')
       )
         return;
       if (abort.signal.aborted) return;
       const store = await (options.store ?? getTrainingStore)();
       const queued = [
         ...((await store.listTaskWork?.(Date.now())) ?? []),
+        ...((await store.listAssistantWork?.(Date.now())) ?? []),
         ...(await store.listStudentWork(Date.now())),
       ];
       const work = [
@@ -78,10 +87,17 @@ export function startStudentObservationRunner(
       if (!work.length) return;
       let resolved: Promise<ObservationGenerator> | undefined;
       let resolvedTasks: Promise<TaskRecognizer> | undefined;
+      let resolvedAssistant: Promise<AssistantCoachGenerator> | undefined;
       const recognize: TaskRecognizer = async (context, signal) => {
         const model = await (resolvedTasks ??= (options.taskGenerator ?? taskRecognizer)());
         recognize.verify = model.verify;
         recognize.verifyBatch = model.verifyBatch;
+        return model(context, signal);
+      };
+      const coach: AssistantCoachGenerator = async (context, signal) => {
+        const model = await (resolvedAssistant ??= (
+          options.assistantGenerator ?? assistantCoachGenerator
+        )());
         return model(context, signal);
       };
       const generate: ObservationGenerator = async (context, signal) => {
@@ -90,20 +106,30 @@ export function startStudentObservationRunner(
         generate.verify = model.verify;
         return model(context, signal);
       };
+      const customScoped = Boolean(
+        options.generator || options.taskGenerator || options.assistantGenerator,
+      );
       // Bound total concurrency, including when the classroom has eight students.
       for (const item of work.slice(0, 2)) {
         if (abort.signal.aborted) break;
-        if (!options.generator || options.taskGenerator)
+        if (!customScoped || options.taskGenerator)
           await new ClassroomTaskService(store, item.ownerId).processOne(
             item.sessionId,
             recognize,
             abort.signal,
           );
-        await new StudentObservationService(store, item.ownerId).processOne(
-          item.sessionId,
-          generate,
-          abort.signal,
-        );
+        if (!customScoped || options.assistantGenerator)
+          await new AssistantCoachService(store, item.ownerId).processOne(
+            item.sessionId,
+            coach,
+            abort.signal,
+          );
+        if (!customScoped || options.generator)
+          await new StudentObservationService(store, item.ownerId).processOne(
+            item.sessionId,
+            generate,
+            abort.signal,
+          );
       }
     })()
       .catch((error) => {

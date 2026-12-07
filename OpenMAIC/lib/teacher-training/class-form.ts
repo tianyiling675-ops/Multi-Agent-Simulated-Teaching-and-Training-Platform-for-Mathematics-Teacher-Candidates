@@ -1,10 +1,12 @@
-import type { ClassConfigDraft, Student, TrainingSession } from './contracts';
+import type { AssistanceMode, ClassConfigDraft, Student, TrainingSession } from './contracts';
 import { studentAvatar } from './student-avatars';
 
 export type ClassForm = Pick<
   ClassConfigDraft,
   'template' | 'students' | 'plannedMinutes' | 'materialVersionId'
->;
+> & {
+  assistance: AssistanceMode;
+};
 export const classTemplates = [
   {
     id: 'strong',
@@ -48,9 +50,11 @@ export const defaultClassForm = (materialVersionId: string | null): ClassForm =>
   students: [0, 1, 2].map((index) => initialStudent('mixed', index)),
   plannedMinutes: 15,
   materialVersionId,
+  assistance: 'coached',
 });
 export const normalizeClassForm = (form: ClassForm): ClassForm => ({
   ...form,
+  assistance: form.assistance ?? 'coached',
   students: form.students.map((student) => ({
     ...student,
     avatar: studentAvatar(student),

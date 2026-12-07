@@ -3,6 +3,10 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, Focus, Sparkles } from 'lucide-react';
 import type { SessionDetail } from '@/lib/teacher-training/contracts';
+import {
+  assistantCategoryLabels,
+  type AssistantHint,
+} from '@/lib/teacher-training/assistant-coach-contracts';
 import type { FaceEvidence } from '@/lib/teacher-training/face-evidence';
 import type { FaceReviewClip } from '@/lib/teacher-training/face-review';
 import {
@@ -69,6 +73,7 @@ export function ReviewAnalysisPanels({
   rehearsalBusy,
   face,
   faceError,
+  assistantHints = [],
   clips,
   faceDeletion,
   onFaceClear,
@@ -94,6 +99,7 @@ export function ReviewAnalysisPanels({
   rehearsalBusy: boolean;
   face?: FaceEvidence;
   faceError?: boolean;
+  assistantHints?: AssistantHint[];
   clips: FaceReviewClip[];
   faceDeletion: number;
   onFaceClear(): void;
@@ -929,6 +935,59 @@ export function ReviewAnalysisPanels({
               />
             </div>
           )}
+
+          <section className={styles.miniCard} aria-label="AI 助教小矩课中记录">
+            <div className={styles.xiaojuReviewHead}>
+              <img
+                src="/avatars/assistant-xiaoju.png"
+                alt="AI 助教小矩"
+                width={32}
+                height={38}
+                className={styles.xiaojuReviewAvatar}
+              />
+              <div>
+                <strong>AI 助教 · 小矩课中记录</strong>
+                <p className={styles.caption}>
+                  {detail.session.trainingConfig.assistance === 'coached'
+                    ? '本轮采用辅导练习模式（课中静默提醒）'
+                    : '本轮采用独立试讲模式（课中仅后台旁听）'}
+                  {assistantHints.length > 0
+                    ? ` · 共记录 ${assistantHints.length} 条（口误核对 ${assistantHints.filter((h) => h.category === 'math_error').length} 条，引导建议 ${assistantHints.filter((h) => h.category === 'guidance_gap').length} 条）`
+                    : ' · 本轮未触发高置信度课中提醒'}
+                </p>
+              </div>
+            </div>
+            {assistantHints.length > 0 && (
+              <ul className={styles.xiaojuReviewList}>
+                {assistantHints.map((hint) => {
+                  const row = eventMap.get(hint.eventId);
+                  return (
+                    <li key={hint.id} className={styles.xiaojuReviewItem}>
+                      <div className={styles.dimensionTop}>
+                        <strong>{hint.title}</strong>
+                        <span
+                          className={`${styles.pill} ${hint.category === 'math_error' ? styles.amber : ''}`}
+                        >
+                          {assistantCategoryLabels[hint.category]}
+                        </span>
+                      </div>
+                      <p className={styles.dimensionNote}>{hint.detail}</p>
+                      <p className={styles.caption}>
+                        引文：“{hint.quote}” · 建议：{hint.suggestion}
+                      </p>
+                      <button
+                        type="button"
+                        className={styles.link}
+                        onClick={() => (row ? onSelectRow(row) : onEvidenceId(hint.eventId))}
+                      >
+                        定位该课堂时刻{row ? `（${formatDuration(row.seconds)}）` : ''} →
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
 
           {face && (
             <div className={styles.miniCard}>

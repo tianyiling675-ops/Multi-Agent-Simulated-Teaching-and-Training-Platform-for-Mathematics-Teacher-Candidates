@@ -73,7 +73,7 @@ test('legacy learning entry stays separate and links back to teacher training', 
 }) => {
   await page.goto('/legacy/openmaic');
   await expect(
-    page.getByRole('img', { name: '多智能体课堂模拟与教学评测系统', exact: true }),
+    page.getByRole('img', { name: '基于虚拟学生反馈的课堂试讲与教学评测系统', exact: true }),
   ).toBeVisible();
   await page.getByRole('link', { name: '教师训练 · 备课与试讲' }).click({ timeout: 120_000 });
   await expect(

@@ -40,6 +40,7 @@ describe('resolveLocalOmniConfig', () => {
     });
     expect(local?.url).toBe('http://127.0.0.1:6006/v1/student-speech');
     expect(local?.fallback).toBe(true);
+    expect(local?.fallbackMode).toBe('omni');
     expect(local?.voice).toBe('Chelsie');
 
     const remote = resolveLocalOmniConfig({
@@ -57,7 +58,22 @@ describe('resolveLocalOmniConfig', () => {
       maxNewTokens: 64,
       timeoutMs: 15000,
       fallback: false,
+      fallbackMode: 'none',
     });
+
+    expect(
+      resolveLocalOmniConfig({
+        TEACHER_LOCAL_OMNI_URL: 'http://127.0.0.1:6006/v1/student-speech',
+        TEACHER_LOCAL_OMNI_FALLBACK: 'omni',
+      })?.fallbackMode,
+    ).toBe('omni');
+
+    expect(
+      resolveLocalOmniConfig({
+        TEACHER_LOCAL_OMNI_URL: 'http://127.0.0.1:6006/v1/student-speech',
+        TEACHER_LOCAL_OMNI_FALLBACK: 'cloud_tts',
+      })?.fallbackMode,
+    ).toBe('cloud_tts');
   });
 });
 

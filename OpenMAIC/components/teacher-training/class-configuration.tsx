@@ -280,6 +280,30 @@ export function ClassConfiguration({
             </button>
           ))}
         </div>
+        <h3 className={styles.smallHeading}>AI 助教 · 小矩方式</h3>
+        <div className={styles.minuteOptions} role="group" aria-label="AI 助教方式">
+          {(
+            [
+              ['coached', '辅导练习'],
+              ['independent', '独立试讲'],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={form.assistance === mode}
+              disabled={!!busy}
+              onClick={() => update({ assistance: mode })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className={styles.muted}>
+          {form.assistance === 'coached'
+            ? '课中实时检测疑似口误与引导缺失，静默冒泡提醒，不影响学生。'
+            : '课中仅静默旁听记录，不弹出提醒，结束后在训练复盘中统一查看。'}
+        </p>
         <p className={styles.readinessLine}>
           {version ? <CircleCheck size={18} /> : <CircleHelp size={18} />}
           {version ? `材料 V${version.number} 已确认` : '请先完成材料准备'}

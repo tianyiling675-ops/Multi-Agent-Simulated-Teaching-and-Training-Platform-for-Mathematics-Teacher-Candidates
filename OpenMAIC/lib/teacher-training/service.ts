@@ -35,6 +35,7 @@ import {
   transition,
 } from './student-runtime';
 import { queueClassroomTask, seedRehearsalTask } from './classroom-tasks';
+import { queueAssistantCoach } from './assistant-coach';
 import { studentCheckpoint } from './student-runtime-checkpoint';
 
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -123,6 +124,7 @@ export function appendEvent(
     room.contentVersion = event.seq;
   queueClassroomTask(state, event);
   queueStudentObservation(state, event);
+  queueAssistantCoach(state, event);
   return event;
 }
 
@@ -273,6 +275,7 @@ export class TrainingService {
         previous.template === content.template &&
         previous.plannedMinutes === content.plannedMinutes &&
         previous.materialVersionId === content.materialVersionId &&
+        previous.assistance === content.assistance &&
         JSON.stringify(studentValues(previous.students)) ===
           JSON.stringify(studentValues(content.students))
       )

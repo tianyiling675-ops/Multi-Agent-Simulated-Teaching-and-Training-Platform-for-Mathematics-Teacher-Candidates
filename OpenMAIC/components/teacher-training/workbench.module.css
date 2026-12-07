@@ -125,16 +125,18 @@
 }
 .brand {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: center;
-  padding: 0 10px 10px;
+  padding: 0 4px 10px;
 }
 .brand > svg {
   flex-shrink: 0;
+  width: 30px;
+  height: 30px;
 }
 .brand strong {
   font:
-    600 16px/1.6 'Noto Serif SC',
+    600 14px/1.6 'Noto Serif SC',
     'SimSun',
     serif;
 }
@@ -1317,6 +1319,17 @@
   .shell {
     grid-template-columns: 205px minmax(0, 1fr);
   }
+  .brand {
+    padding-inline: 2px;
+    gap: 8px;
+  }
+  .brand > svg {
+    width: 26px;
+    height: 26px;
+  }
+  .brand strong {
+    font-size: 13px;
+  }
   .main {
     padding: 25px 24px;
   }
@@ -1365,14 +1378,15 @@
     padding-inline: 10px;
   }
   .brand {
-    padding-inline: 6px;
-    gap: 9px;
+    padding-inline: 2px;
+    gap: 7px;
   }
   .brand strong {
-    font-size: 13px;
+    font-size: 12px;
   }
   .brand > svg {
-    width: 28px;
+    width: 24px;
+    height: 24px;
   }
   .overviewHero {
     grid-template-columns: 1fr;

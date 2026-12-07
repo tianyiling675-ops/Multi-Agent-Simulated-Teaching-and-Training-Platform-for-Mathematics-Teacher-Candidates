@@ -42,7 +42,7 @@ test('students scroll inside their own area while the assistant slot stays fixed
       materialVersionId: material.id,
       classConfigVersionId: config.id,
       inputMode: 'text',
-      assistance: 'independent',
+      assistance: 'coached',
       scope: 'full',
       plannedMinutes: 15,
       clientRequestId: randomUUID(),
@@ -52,16 +52,25 @@ test('students scroll inside their own area while the assistant slot stays fixed
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto(`/teacher-training/sessions/${session.id}/classroom`);
   const row = page.getByRole('region', { name: '虚拟学生列表', exact: true });
-  const assistant = page.getByRole('complementary', { name: 'AI 助教预留区域' });
+  const assistant = page.getByRole('complementary', { name: 'AI 助教小矩' });
+  const cameraPanel = page.getByRole('region', { name: '试讲表情分析' });
   await expect(row.getByRole('button')).toHaveCount(8);
-  await expect(assistant).toContainText('预留位置');
+  await expect(assistant).toContainText('AI 助教 · 小矩');
+  await expect
+    .poll(() =>
+      assistant
+        .getByRole('img', { name: 'AI 助教小矩', exact: true })
+        .evaluate((image: HTMLImageElement) => image.naturalWidth),
+    )
+    .toBeGreaterThan(0);
   const rowBox = (await row.boundingBox())!;
   const third = (await page.getByRole('button', { name: '点名小陈', exact: true }).boundingBox())!;
   const fourth = (await page.getByRole('button', { name: '点名小许', exact: true }).boundingBox())!;
+  const cameraBefore = (await cameraPanel.boundingBox())!;
   const assistantBefore = (await assistant.boundingBox())!;
   expect(third.x + third.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
   expect(fourth.x).toBeGreaterThanOrEqual(rowBox.x + rowBox.width);
-  expect(rowBox.x + rowBox.width).toBeLessThan(assistantBefore.x);
+  expect(assistantBefore.y).toBeGreaterThanOrEqual(cameraBefore.y + cameraBefore.height - 2);
   for (const name of ['小林', '小周', '小陈']) {
     await expect
       .poll(() =>
@@ -154,27 +163,67 @@ test('students scroll inside their own area while the assistant slot stays fixed
       element.scrollLeft = 0;
     });
     const left = (await row.boundingBox())!;
-    const right = (await assistant.boundingBox())!;
+    const assistantBox = (await assistant.boundingBox())!;
+    const cameraBox = (await camera.boundingBox())!;
     expect(left.width).toBeGreaterThan(100);
-    expect(left.x + left.width).toBeLessThanOrEqual(right.x);
-    expect(right.x + right.width).toBeLessThanOrEqual(width);
+    expect(assistantBox.y).toBeGreaterThanOrEqual(cameraBox.y + cameraBox.height - 2);
+    expect(assistantBox.x + assistantBox.width).toBeLessThanOrEqual(width + 1);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
     ).toBe(true);
     await row.getByRole('button', { name: '点名小叶', exact: true }).focus();
     await expect.poll(() => row.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
-    expect((await assistant.boundingBox())!.x).toBe(right.x);
+    expect((await assistant.boundingBox())!.x).toBe(assistantBox.x);
     await page.screenshot({
       path: testInfo.outputPath(`students-and-assistant-${width}-${height}.png`),
       fullPage: true,
     });
   }
-  // A small class still leaves the assistant column reserved.
+  // A small class still leaves the assistant column reserved and displays live Xiaoju bubble hints.
   const single = await sessionWithStudents(1);
+  let dismissed = false;
+  await page.route(`**/api/teacher-training/sessions/${single.id}/assistant-hints*`, (route) => {
+    if (route.request().method() === 'PATCH') dismissed = true;
+    return route.fulfill({
+      status: 200,
+      json: {
+        data: {
+          revision: dismissed ? 2 : 1,
+          processedSeq: 2,
+          desiredSeq: 2,
+          pending: false,
+          analyzing: false,
+          failed: false,
+          hints: [
+            {
+              id: 'hint_demo_1',
+              sessionId: single.id,
+              eventId: 'evt_demo_1',
+              seq: 2,
+              category: 'math_error',
+              confidence: 'high',
+              title: '开口方向疑似口误',
+              quote: '二次项系数小于零时开口向上',
+              detail: '刚才表述为“系数小于零时开口向上”，与二次函数性质相反，疑似口误，请核对。',
+              suggestion: '可顺手结合图像口头更正为“小于零时开口向下”。',
+              createdAt: new Date().toISOString(),
+              ...(dismissed ? { dismissedAt: new Date().toISOString() } : {}),
+            },
+          ],
+        },
+        requestId: 'demo',
+        revision: 1,
+      },
+    });
+  });
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto(`/teacher-training/sessions/${single.id}/classroom`);
   await expect(row.getByRole('button')).toHaveCount(1);
   await expect(assistant).toBeVisible();
+  await expect(assistant).toContainText('开口方向疑似口误');
+  await page.screenshot({ path: testInfo.outputPath('xiaoju-speaking-bubble-desktop.png') });
+  await assistant.getByRole('button', { name: '知道了' }).click();
+  await expect(assistant).not.toContainText('开口方向疑似口误');
   await expect(page.getByRole('group', { name: '切换可见学生' })).toHaveCount(0);
   expect(errors).toEqual([]);
 });

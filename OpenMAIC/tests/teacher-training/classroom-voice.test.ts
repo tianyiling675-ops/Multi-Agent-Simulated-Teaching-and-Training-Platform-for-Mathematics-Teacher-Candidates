@@ -2012,3 +2012,85 @@ it('reports unavailable once when every active student fails observation', async
   expect(f.client.sent).toContainEqual({ type: 'understanding', state: 'unavailable' });
   await f.close();
 });
+
+it('falls back seamlessly from unavailable fine-tuned local Omni stream to untuned native Omni worker', async () => {
+  let streamCalls = 0;
+  const f = await gateway(2, {
+    sentencePlayback: true,
+    streamResponse: async function* () {
+      streamCalls++;
+      yield { type: 'fallback', target: 'omni' };
+    },
+  });
+  await f.select('s0');
+  f.say('为什么分母不能为零？');
+  await vi.waitFor(() => expect(streamCalls).toBe(1));
+  await vi.waitFor(() => expect(f.generated('s0')).toBe(1));
+  f.worker('s0').answer('因为除以零没有意义。', 120);
+  await vi.waitFor(() =>
+    expect(
+      f.client.sent.some(
+        (packet) =>
+          packet.type === 'student-caption' &&
+          packet.studentId === 's0' &&
+          packet.text === '因为除以零没有意义。',
+      ),
+    ).toBe(true),
+  );
+  const response = f.client.sent.find(
+    (packet) => packet.type === 'response' && packet.studentId === 's0',
+  )!;
+  f.client.receive({
+    type: 'played',
+    id: response.id,
+    studentId: response.studentId,
+    epoch: response.epoch,
+    playedMs: 120,
+    interrupted: false,
+  });
+  await vi.waitFor(async () =>
+    expect(
+      (await f.runtime()).events.some(
+        (event) => event.type === 'student_speech' && event.payload.text === '因为除以零没有意义。',
+      ),
+    ).toBe(true),
+  );
+  expect(studentTextStream).not.toHaveBeenCalled();
+  expect(generateTTS).not.toHaveBeenCalled();
+  expect(f.client.sent.some((packet) => packet.type === 'sentence-end')).toBe(false);
+  await f.close();
+});
+
+it('emits an omni fallback packet instead of traditional LLM+TTS when local fine-tuned Omni is unreachable', async () => {
+  const f = await fixture(1, 'reactive');
+  await f.api('room-claim', { origin });
+  await f.api('room-status', { studentId: 's0', phase: 'listening' });
+  await f.api('room-select', { studentId: 's0', commandId: randomUUID() });
+  const inputId = await f.input('解释均值不等式。');
+  const plan = await f.api('room-plan', { inputId, responseId: randomUUID() });
+  vi.stubEnv('TEACHER_LOCAL_OMNI_URL', 'http://127.0.0.1:6006/v1/student-speech');
+  vi.stubEnv('TEACHER_LOCAL_OMNI_FALLBACK', 'true');
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response('404 Not Found', { status: 404 }));
+  try {
+    const { classroomSentenceResponse } =
+      await import('@/lib/teacher-training/sentence-response-service');
+    const response = await classroomSentenceResponse(new Request(origin), f.store, secret, {
+      ticket: f.ticket,
+      responseId: plan.output.id,
+      epoch: plan.output.epoch,
+    });
+    const text = await response.text();
+    const packets = text
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(packets).toEqual([{ type: 'fallback', target: 'omni' }]);
+    expect(studentTextStream).not.toHaveBeenCalled();
+    expect(generateTTS).not.toHaveBeenCalled();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+  await f.api('room-close');
+});

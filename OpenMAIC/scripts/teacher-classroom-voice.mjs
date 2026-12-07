@@ -769,6 +769,26 @@ export function connectClassroomVoiceClient(
       job.running = false;
     }
   }
+  function startNativeOmni(worker, proposal, input) {
+    if (proposal.output.overlap)
+      for (const child of workers.values()) commitWorker(child, input, true);
+    const request = {
+      output: proposal.output,
+      inputId: input.id,
+      textInput: input.textInput === true,
+      ...(input.textInput ? { text: input.confirmed } : {}),
+      configured: false,
+      commitSerial: worker.segmentSerial ?? 0,
+    };
+    worker.request = request;
+    snapshot.calledStudentId = null;
+    snapshot.floorEpoch = proposal.output.epoch;
+    snapshot.outputId = proposal.output.id;
+    configure(worker, { instructions: proposal.instructions, request });
+    worker.requestTimeout = setTimeout(() => {
+      if (worker.request === request && !draining) workerFailed(worker, '生成未开始');
+    }, 20000);
+  }
   async function plan(input, streaming = false) {
     if (displayPending) return;
     const planKey = streaming ? `${input.id}:${input.revision}` : input;
@@ -828,27 +848,10 @@ export function connectClassroomVoiceClient(
         snapshot.calledStudentId = null;
         snapshot.floorEpoch = active.epoch;
         snapshot.outputId = active.id;
-        void speakSentences(active, worker);
+        void speakSentences(active, worker, proposal, input);
         return;
       }
-      if (proposal.output.overlap)
-        for (const child of workers.values()) commitWorker(child, input, true);
-      const request = {
-        output: proposal.output,
-        inputId: input.id,
-        textInput: input.textInput === true,
-        ...(input.textInput ? { text: input.confirmed } : {}),
-        configured: false,
-        commitSerial: worker.segmentSerial ?? 0,
-      };
-      worker.request = request;
-      snapshot.calledStudentId = null;
-      snapshot.floorEpoch = proposal.output.epoch;
-      snapshot.outputId = proposal.output.id;
-      configure(worker, { instructions: proposal.instructions, request });
-      worker.requestTimeout = setTimeout(() => {
-        if (worker.request === request && !draining) workerFailed(worker, '生成未开始');
-      }, 20000);
+      startNativeOmni(worker, proposal, input);
     } catch (error) {
       if (!controller.signal.aborted && !draining) {
         console.warn(
@@ -862,7 +865,7 @@ export function connectClassroomVoiceClient(
       }
     }
   }
-  async function speakSentences(active, worker) {
+  async function speakSentences(active, worker, proposal, input) {
     try {
       for await (const packet of streamResponse(
         { ticket, responseId: active.id, epoch: active.epoch },
@@ -875,6 +878,23 @@ export function connectClassroomVoiceClient(
             active.resumeWake = resolve;
           });
         if (active.cut || draining) return;
+        if (packet.type === 'fallback' && packet.target === 'omni') {
+          if (
+            active.sentences.size > 0 ||
+            active.authorized ||
+            !worker.ready ||
+            worker.failed ||
+            currentInput !== input
+          )
+            throw new Error('无法切换至原生语音模型。');
+          clearTimeout(active.timeout);
+          active.timeout = undefined;
+          if (currentOutput === active) currentOutput = undefined;
+          outputs.delete(active.id);
+          if (worker.output === active) worker.output = undefined;
+          startNativeOmni(worker, proposal, input);
+          return;
+        }
         if (packet.type === 'error') throw new Error(packet.message || '学生逐句语音生成失败。');
         if (packet.type === 'done') {
           active.done = true;

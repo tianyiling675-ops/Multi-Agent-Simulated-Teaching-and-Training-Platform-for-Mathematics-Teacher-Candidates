@@ -31,6 +31,9 @@ export async function ensureTrainingSchema(db: TrainingQueryable) {
   await db.query(
     `CREATE INDEX IF NOT EXISTS teacher_training_task_work ON teacher_training_records (((body->>'workAt')::bigint)) WHERE kind='classroomTasks' AND body->>'pending'='true'`,
   );
+  await db.query(
+    `CREATE INDEX IF NOT EXISTS teacher_training_assistant_work ON teacher_training_records (((body->>'workAt')::bigint)) WHERE kind='assistantCoaches' AND body->>'pending'='true'`,
+  );
   await db.query(`CREATE TABLE IF NOT EXISTS teacher_training_student_journal (
     owner_id TEXT NOT NULL, session_id TEXT NOT NULL, revision BIGINT NOT NULL,
     body JSONB NOT NULL, PRIMARY KEY(owner_id, session_id, revision)
@@ -74,6 +77,14 @@ export class PgTrainingStore implements TrainingStore {
     );
     return result.rows.map((row) => row.body as { ownerId: string; sessionId: string });
   }
+  async listAssistantWork(now: number) {
+    const result = await this.db.query(
+      `SELECT jsonb_build_object('ownerId',owner_id,'sessionId',record_id) AS body FROM teacher_training_records
+      WHERE kind='assistantCoaches' AND body->>'pending'='true' AND (body->>'workAt')::bigint<=$1 ORDER BY (body->>'workAt')::bigint LIMIT 16`,
+      [now],
+    );
+    return result.rows.map((row) => row.body as { ownerId: string; sessionId: string });
+  }
   async readFaceEvidence(ownerId: string, sessionId: string): Promise<FaceEvidence> {
     const result = await this.db.query(
       'SELECT body FROM teacher_training_face_evidence WHERE owner_id=$1 AND session_id=$2',
@@ -112,7 +123,7 @@ export class PgTrainingStore implements TrainingStore {
         const selected = await db.query(
           `SELECT kind,record_id,body FROM teacher_training_records
           WHERE owner_id=$1 AND (
-            (kind IN ('sessions','classrooms','studentRuntimes','classroomTasks') AND record_id=$2)
+            (kind IN ('sessions','classrooms','studentRuntimes','classroomTasks','assistantCoaches') AND record_id=$2)
             OR (kind='taskHistory' AND left(record_id,length($2)+1)=$2||':')
             OR (kind='classes' AND record_id=(SELECT body->>'classConfigVersionId' FROM teacher_training_records WHERE owner_id=$1 AND kind='sessions' AND record_id=$2))
             OR (kind='events' AND left(record_id,length($2)+1)=$2||':')

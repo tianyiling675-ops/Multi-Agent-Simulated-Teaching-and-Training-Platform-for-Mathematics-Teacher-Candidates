@@ -270,10 +270,10 @@ class OmniRuntime:
                     if seg:
                         out.append(seg)
                     continue
-                # 首句为了极速出声，超过 14 字遇到逗号也立刻切分
+                # 首句为了极速出声，超过 14 字遇到第 8 字之后的逗号也立刻切分
                 if sent_index == 0 and len(pending_tasks) == 0 and len(buffer) >= 14:
-                    cm = COMMA_SPLIT_RE.search(buffer)
-                    if cm and cm.end() >= 8:
+                    cm = COMMA_SPLIT_RE.search(buffer, 8)
+                    if cm:
                         seg = buffer[: cm.end()].strip()
                         buffer = buffer[cm.end() :]
                         if seg:

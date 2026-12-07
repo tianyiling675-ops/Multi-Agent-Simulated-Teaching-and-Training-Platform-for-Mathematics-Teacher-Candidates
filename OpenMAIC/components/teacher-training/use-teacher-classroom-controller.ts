@@ -11,6 +11,10 @@ import {
 } from '@/lib/teacher-training/student-speech';
 import { openTeacherVoice, type VoiceStatus } from '@/lib/teacher-training/voice-client';
 import { stepCount, type DisplayState } from '@/lib/teacher-training/playback';
+import {
+  hasUnpaintedSlideDisplay,
+  shouldAllowUnconfirmedVoiceEnd,
+} from '@/lib/teacher-training/classroom-guards';
 
 type DisplayWrite = { id: string; payload: Record<string, unknown>; display: DisplayState };
 
@@ -23,6 +27,7 @@ export function useTeacherClassroomController(sessionId: string) {
   const displayFlush = useRef<Promise<void> | null>(null);
   const displayToken = useRef(0);
   const paintedToken = useRef(-1);
+  const [paintedTokenState, setPaintedTokenState] = useState(-1);
   const journalLoaded = useRef(false);
   const current = useRef<SessionDetail | undefined>(undefined);
   const [error, setError] = useState('');
@@ -71,6 +76,7 @@ export function useTeacherClassroomController(sessionId: string) {
   const voiceStartWanted = useRef(false);
   const controlBusy = useRef(false);
   const [voiceCall, setVoiceCall] = useState<VoiceStatus | null>(null);
+  const [voiceUnconfirmed, setVoiceUnconfirmed] = useState(false);
   const voiceConnection = useRef<ReturnType<typeof openTeacherVoice> | null>(null);
   const voiceDrain = useRef(Promise.resolve(true));
   const generation = useRef<AbortController | null>(null);
@@ -81,9 +87,14 @@ export function useTeacherClassroomController(sessionId: string) {
   const pending = useRef(new Map<string, { id: string; payload: Record<string, unknown> }>());
   const messages = useRef<HTMLDivElement>(null);
   const canWrite = !!detail && detail.session.status === 'running' && !recover;
+  const isBoardOpen = () => !localDisplay && !!current.current?.classroom.boardOpen;
   const hasUnpaintedDisplay = () =>
-    !!current.current?.material.content.pages?.length &&
-    paintedToken.current !== displayToken.current;
+    hasUnpaintedSlideDisplay({
+      hasPages: !!current.current?.material.content.pages?.length,
+      boardOpen: isBoardOpen(),
+      displayToken: displayToken.current,
+      paintedToken: paintedToken.current,
+    });
   const load = useCallback(
     async (initial = false, timeoutMs?: number) => {
       const previous = current.current;
@@ -131,24 +142,48 @@ export function useTeacherClassroomController(sessionId: string) {
     setThinking(false);
     setActiveSpeaker(undefined);
   }, [speechPlayer]);
-  const stopVoice = useCallback(() => {
-    const connection = voiceConnection.current;
-    if (connection) {
-      voiceConnection.current = null;
-      voiceDrain.current = connection
-        .stop()
-        .then(async () => {
-          if (mounted.current) await load(false, 3_000).catch(() => {});
-          return true;
-        })
-        .catch((cause) => {
-          if (mounted.current)
-            setError(cause instanceof Error ? cause.message : '通话记录未确认保存。');
-          return false;
-        });
-      if (mounted.current) setVoiceCall(null);
-    }
-    return voiceDrain.current;
+  const stopVoice = useCallback(
+    (options?: { allowUnconfirmed?: boolean }) => {
+      const connection = voiceConnection.current;
+      if (connection) {
+        voiceConnection.current = null;
+        voiceDrain.current = connection
+          .stop()
+          .then(async () => {
+            if (mounted.current) {
+              setVoiceUnconfirmed(false);
+              await load(false, 3_000).catch(() => {});
+            }
+            return true;
+          })
+          .catch((cause) => {
+            if (mounted.current) {
+              setVoiceUnconfirmed(true);
+              setError(cause instanceof Error ? cause.message : '通话记录未确认保存。');
+            }
+            return false;
+          });
+        if (mounted.current) setVoiceCall(null);
+      }
+      return voiceDrain.current.then((saved) => {
+        if (saved) return true;
+        if (options?.allowUnconfirmed) return true;
+        if (mounted.current)
+          setError(
+            (previous) => previous || '上一课堂通话记录尚未确认保存，请先检查记录后再操作。',
+          );
+        return false;
+      });
+    },
+    [load],
+  );
+  const clearVoiceUnconfirmed = useCallback(async () => {
+    if (voiceConnection.current) return;
+    await load(false, 5_000).catch(() => {});
+    if (!mounted.current) return;
+    voiceDrain.current = Promise.resolve(true);
+    setVoiceUnconfirmed(false);
+    setError('');
   }, [load]);
   useEffect(() => {
     mounted.current = true;
@@ -209,8 +244,8 @@ export function useTeacherClassroomController(sessionId: string) {
   }, [speech, boardDirty, saving, displayPending]);
 
   function persistDisplayJournal() {
-    localStorage.setItem(`training-display:${sessionId}`, JSON.stringify(displayWrites.current));
     setDisplayPending(displayWrites.current.length);
+    localStorage.setItem(`training-display:${sessionId}`, JSON.stringify(displayWrites.current));
   }
   function flushDisplayWrites(): Promise<void> {
     if (displayFlush.current) return displayFlush.current;
@@ -263,6 +298,7 @@ export function useTeacherClassroomController(sessionId: string) {
   function displayPainted(display: DisplayState, token: number) {
     if (!canWrite || token !== displayToken.current || paintedToken.current === token) return;
     paintedToken.current = token;
+    setPaintedTokenState(token);
     const seq =
       Math.max(
         current.current?.classroom.display?.seq ?? 0,
@@ -464,10 +500,18 @@ export function useTeacherClassroomController(sessionId: string) {
     setSaving(true);
     voiceStartWanted.current = command === 'start' || command === 'resume';
     stopLocal();
-    if (!(await stopVoice())) {
+    const allowUnconfirmed = shouldAllowUnconfirmedVoiceEnd(command, !!voiceConnection.current);
+    if (!(await stopVoice({ allowUnconfirmed }))) {
       controlBusy.current = false;
       setSaving(false);
       return;
+    }
+    if (
+      command === 'end' &&
+      current.current?.session.status === 'running' &&
+      displayWrites.current.length
+    ) {
+      await flushDisplayWrites().catch(() => {});
     }
     let acceptStart: (() => void) | undefined;
     let rejectStart: ((error: Error) => void) | undefined;
@@ -485,6 +529,20 @@ export function useTeacherClassroomController(sessionId: string) {
         ...(studentId ? { studentId } : {}),
         ...(command === 'end' ? { confirmed: true } : {}),
       });
+      if (command === 'end' || command === 'recover') {
+        voiceDrain.current = Promise.resolve(true);
+        setVoiceUnconfirmed(false);
+      }
+      if (command === 'end') {
+        displayWrites.current = [];
+        setDisplayPending(0);
+        setDisplayError('');
+        try {
+          localStorage.removeItem(`training-display:${sessionId}`);
+        } catch {
+          /* ignore storage cleanup errors */
+        }
+      }
       setRecover(false);
       setEnding(false);
       setNotice('');
@@ -553,6 +611,7 @@ export function useTeacherClassroomController(sessionId: string) {
             voiceDrain.current = Promise.resolve(confirmed);
             voiceConnection.current = null;
             setVoiceCall(null);
+            setVoiceUnconfirmed(!confirmed);
             if (message) setError(message);
             void released.then(() => load()).catch(() => {});
           },
@@ -659,10 +718,16 @@ export function useTeacherClassroomController(sessionId: string) {
       !window.confirm('还有未提交的发言或板书，确定放弃并返回？已保存的课堂不会结束。')
     )
       return;
+    const allowUnconfirmed = !voiceConnection.current && voiceUnconfirmed;
+    if (
+      allowUnconfirmed &&
+      !window.confirm('上一段实时语音记录尚未确认完整保存，确定仍要返回？已保存的课堂不会结束。')
+    )
+      return;
     allowLeave.current = true;
     voiceStartWanted.current = false;
     stopLocal();
-    void stopVoice().then((saved) => {
+    void stopVoice({ allowUnconfirmed }).then((saved) => {
       if (saved) window.location.assign('/teacher-training');
     });
   };
@@ -685,7 +750,14 @@ export function useTeacherClassroomController(sessionId: string) {
           }
         : undefined),
     displayToken: displayToken.current,
-    displayPainting: canWrite && hasUnpaintedDisplay(),
+    displayPainting:
+      canWrite &&
+      hasUnpaintedSlideDisplay({
+        hasPages: !!detail?.material.content.pages?.length,
+        boardOpen: !localDisplay && !!detail?.classroom.boardOpen,
+        displayToken: displayToken.current,
+        paintedToken: paintedTokenState,
+      }),
     displayPending,
     displayError,
     showDisplay,
@@ -717,6 +789,8 @@ export function useTeacherClassroomController(sessionId: string) {
     voiceConfigured,
     voiceStatusLoaded,
     voiceCall,
+    voiceUnconfirmed,
+    clearVoiceUnconfirmed,
     callStudent,
     startClassVoice,
     stopClassVoice: stopVoice,

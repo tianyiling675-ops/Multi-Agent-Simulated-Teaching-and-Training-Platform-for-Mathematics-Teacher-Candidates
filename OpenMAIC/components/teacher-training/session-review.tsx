@@ -19,6 +19,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { sessionStatusLabels } from '@/lib/teacher-training/class-form';
 import { trainingApi } from '@/lib/teacher-training/client';
 import type { SessionDetail, TrainingSession } from '@/lib/teacher-training/contracts';
+import type { AssistantHintsView } from '@/lib/teacher-training/assistant-coach-contracts';
 import type { FaceEvidence } from '@/lib/teacher-training/face-evidence';
 import { faceReviewClips } from '@/lib/teacher-training/face-review';
 import { downloadReviewReport } from '@/lib/teacher-training/report-export';
@@ -99,6 +100,24 @@ export function SessionReview({
     sessionId: string;
     data?: StudentRuntimeReviewSnapshot;
   }>();
+  const [assistantState, setAssistantState] = useState<{
+    sessionId: string;
+    data?: AssistantHintsView;
+  }>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void trainingApi<AssistantHintsView>(`sessions/${sessionId}/assistant-hints`, undefined, {
+      signal: controller.signal,
+    })
+      .then((data) => {
+        if (!controller.signal.aborted) setAssistantState({ sessionId, data });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAssistantState({ sessionId });
+      });
+    return () => controller.abort();
+  }, [sessionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -168,6 +187,8 @@ export function SessionReview({
   const face = faceEvidence?.sessionId === sessionId ? faceEvidence.data : undefined;
   const taskReview = taskState?.sessionId === sessionId ? taskState.data : undefined;
   const studentHistory = studentState?.sessionId === sessionId ? studentState.data : undefined;
+  const assistantHints =
+    assistantState?.sessionId === sessionId ? (assistantState.data?.hints ?? []) : [];
 
   const analytics = useMemo(
     () => buildReviewAnalytics(detail, report?.analysis.classifications),
@@ -366,7 +387,12 @@ export function SessionReview({
           <p className={styles.topMeta}>
             {projectTitle}
             {grade && ` · ${grade}`} · 材料 V{detail.material.number} ·{' '}
-            {detail.session.rehearsal ? '片段重练' : '独立试讲'} ·{' '}
+            {detail.session.rehearsal
+              ? '片段重练'
+              : detail.session.trainingConfig.assistance === 'coached'
+                ? '辅导练习'
+                : '独立试讲'}{' '}
+            ·{' '}
             {detail.classConfig.students.length} 位虚拟学生 ·{' '}
             {sessionStatusLabels[detail.session.status]}
           </p>
@@ -639,6 +665,7 @@ export function SessionReview({
           rehearsalBusy={rehearsalBusy}
           face={face}
           faceError={faceEvidence?.sessionId === sessionId && faceEvidence.error}
+          assistantHints={assistantHints}
           clips={clips}
           faceDeletion={faceDeletion}
           onFaceClear={() => {

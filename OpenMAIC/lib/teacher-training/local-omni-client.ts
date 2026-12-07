@@ -1,3 +1,5 @@
+export type LocalOmniFallbackMode = 'omni' | 'cloud_tts' | 'none';
+
 export interface LocalOmniConfig {
   url: string;
   token?: string;
@@ -5,6 +7,7 @@ export interface LocalOmniConfig {
   maxNewTokens: number;
   timeoutMs: number;
   fallback: boolean;
+  fallbackMode: LocalOmniFallbackMode;
 }
 
 export interface LocalOmniSentencePacket {
@@ -50,7 +53,13 @@ export function resolveLocalOmniConfig(
   }
 
   const fallbackRaw = env.TEACHER_LOCAL_OMNI_FALLBACK?.trim().toLowerCase();
-  const fallback = fallbackRaw !== 'false' && fallbackRaw !== '0';
+  let fallbackMode: LocalOmniFallbackMode = 'omni';
+  if (['false', '0', 'none', 'off'].includes(fallbackRaw ?? '')) {
+    fallbackMode = 'none';
+  } else if (['cloud_tts', 'cloud', 'tts', 'sentence'].includes(fallbackRaw ?? '')) {
+    fallbackMode = 'cloud_tts';
+  }
+  const fallback = fallbackMode !== 'none';
 
   return {
     url: parsed.toString(),
@@ -59,6 +68,7 @@ export function resolveLocalOmniConfig(
     maxNewTokens: clampInt(env.TEACHER_LOCAL_OMNI_MAX_TOKENS, 76, 16, 160),
     timeoutMs: clampInt(env.TEACHER_LOCAL_OMNI_TIMEOUT_MS, 25_000, 3_000, 90_000),
     fallback,
+    fallbackMode,
   };
 }
 

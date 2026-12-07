@@ -63,6 +63,9 @@ server-providers*.yml
 /output/
 /市场规模地域分布图/
 /页面设计方案/
+/软著资料/
+/PedaMetri *.png
+/多智能体模拟课堂*.png
 /*.docx
 /*.pptx
 /*.zip

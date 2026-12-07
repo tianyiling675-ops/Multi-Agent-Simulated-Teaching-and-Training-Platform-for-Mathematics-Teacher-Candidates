@@ -18,7 +18,6 @@ import {
   Loader2,
   Volume2,
   VolumeX,
-  GraduationCap,
 } from 'lucide-react';
 import type { BoardOperation } from '@/lib/teacher-training/classroom-contracts';
 import { recordsHref } from '@/lib/teacher-training/client';
@@ -30,9 +29,11 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { TrainingSlide } from './slide-surface';
 import { TeachingBoard } from './teaching-board';
 import { FaceCaptureControl } from './face-capture-control';
+import { AssistantXiaojuPanel } from './assistant-xiaoju-panel';
 import { StudentAvatar } from './student-avatar';
 import styles from './classroom.module.css';
 import { stepCount, playbackPlan, type DisplayState } from '@/lib/teacher-training/playback';
+import { canConfirmEndSession } from '@/lib/teacher-training/classroom-guards';
 
 const statusLabels = {
   ready: '待开始',
@@ -155,6 +156,14 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
   const display: DisplayState | undefined = controller.display ?? (page ? { pageId: page.id, step: 0 } : undefined);
   const steps = page ? stepCount(page.canvas) : 0;
   const responseBlocked = !!controller.displayPending || !!controller.displayError || controller.displayPainting;
+  const lastTeacherActivitySeq =
+    detail.events.findLast((e) => e.type === 'teacher_text' || e.type === 'board_operation')?.seq ??
+    0;
+  const modeLabel = session.rehearsal
+    ? '片段重练'
+    : session.trainingConfig.assistance === 'coached'
+      ? '辅导练习'
+      : '独立试讲';
   const lastStudent = detail.events.findLast((e) => e.type === 'student_speech');
   const lastStudentText = lastStudent?.payload.turnId
     ? detail.events
@@ -198,8 +207,7 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
         <div className={styles.topbarTitle}>
           <h1>{page?.title || '教师模拟课堂'}</h1>
           <p>
-            材料 V{material.number} · {session.rehearsal ? '片段重练' : '独立试讲'} ·
-            你是本堂课的教师
+            材料 V{material.number} · {modeLabel} · 你是本堂课的教师
           </p>
         </div>
         <span className={styles.status}>{recover ? '等待恢复' : statusLabels[session.status]}</span>
@@ -226,9 +234,14 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
           <blockquote>{session.rehearsal.prompt}</blockquote>
         </div>
       )}
-      {error && (
+      {(error || (controller.voiceUnconfirmed && !voiceCall)) && (
         <div className={styles.notice} role="alert">
-          {error}
+          {error || '上一课堂通话记录尚未确认完整保存，请先核对课堂记录。'}
+          {controller.voiceUnconfirmed && !voiceCall && (
+            <button onClick={() => void controller.clearVoiceUnconfirmed()}>
+              已核对记录，继续操作
+            </button>
+          )}
           {retryTrigger && <button onClick={() => void react(retryTrigger)}>重试学生回应</button>}
           <button onClick={() => setSettings(true)}>模型设置</button>
         </div>
@@ -328,7 +341,7 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
           {!!(page && playbackPlan(page.canvas)?.warnings.length) && <p className={styles.studentHint}>
             部分动画效果使用淡入展示，点击顺序保留。{playbackPlan(page.canvas)?.warnings.join('；')}
           </p>}
-          <div className={styles.stageContent} data-camera={session.status !== 'ended'}>
+          <div className={styles.stageContent} data-camera="true">
             <div className={styles.canvas}>
               {classroom.boardOpen ? (
                 <TeachingBoard
@@ -349,9 +362,22 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
                 </div>
               )}
             </div>
-            {session.status !== 'ended' && (
-              <FaceCaptureControl key={sessionId} sessionId={sessionId} running={canWrite} />
-            )}
+            <div className={styles.stageSide}>
+              {session.status !== 'ended' && (
+                <FaceCaptureControl key={sessionId} sessionId={sessionId} running={canWrite} />
+              )}
+              <AssistantXiaojuPanel
+                sessionId={sessionId}
+                status={session.status}
+                assistance={session.trainingConfig.assistance}
+                teacherActivitySeq={lastTeacherActivitySeq}
+                onOpenRecords={
+                  session.status === 'ended'
+                    ? () => window.location.assign(recordsHref(session.projectId, sessionId))
+                    : undefined
+                }
+              />
+            </div>
           </div>
           <section className={styles.students} aria-label="虚拟学生">
             {lastStudent && (
@@ -471,16 +497,6 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
                   })}
                 </div>
               </div>
-              <aside className={styles.assistantSlot} aria-label="AI 助教预留区域">
-                <span className={styles.assistantTitle}>AI 助教</span>
-                <div className={styles.assistantPlaceholder}>
-                  <GraduationCap size={24} aria-hidden="true" />
-                  <div>
-                    <strong>AI 助教老师</strong>
-                    <small>预留位置</small>
-                  </div>
-                </div>
-              </aside>
             </div>
             <p className={styles.studentHint}>
               {thinking ? '学生正在思考…' : '点击学生点名 · 教师随时可收回发言'}
@@ -731,14 +747,34 @@ export function TeacherClassroom({ sessionId }: { sessionId: string }) {
               已发生的课堂记录将封存。返回页面不需要结束课堂；结束后可查看记录并开启新轮次。
               {speech.trim() ? '当前还有未提交的讲解，请先返回课堂提交或清空。' : ''}
             </p>
+            {controller.voiceUnconfirmed && (
+              <p className={styles.dialogAlert} role="alert">
+                上一段实时语音记录可能未完整保存；继续点击「确认结束」将封存当前已保存的课堂记录。
+              </p>
+            )}
+            {controller.displayPending > 0 && !controller.displayError && (
+              <p className={styles.dialogAlert} role="status">
+                当前有 {controller.displayPending} 条放映记录正在同步，结束前会尝试保存。
+              </p>
+            )}
+            {controller.displayError && (
+              <p className={styles.dialogAlert} role="alert">
+                放映记录暂未同步（{controller.displayError}）；仍可点击「确认结束」封存已保存记录，或返回课堂重试同步。
+              </p>
+            )}
+            {error && (
+              <p className={styles.dialogAlert} role="alert">
+                {error}
+              </p>
+            )}
             <div className={styles.dialogActions}>
               <button onClick={() => setEnding(false)}>继续课堂</button>
               <button
                 className={styles.danger}
-                disabled={saving || responseBlocked || !!speech.trim()}
+                disabled={!canConfirmEndSession({ saving, speech })}
                 onClick={() => void control('end')}
               >
-                确认结束
+                {saving ? '正在结束…' : '确认结束'}
               </button>
             </div>
           </div>

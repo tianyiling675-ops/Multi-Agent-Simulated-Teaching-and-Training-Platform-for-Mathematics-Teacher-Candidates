@@ -118,6 +118,9 @@ export const classSchema = z
     (value) => new Set(value.students.map((s) => s.id)).size === value.students.length,
     '学生标识不能重复',
   );
+export const assistanceModeSchema = z.enum(['independent', 'coached']);
+export type AssistanceMode = z.infer<typeof assistanceModeSchema>;
+
 export const sessionSchema = z
   .object({
     projectId: id,
@@ -125,7 +128,7 @@ export const sessionSchema = z
     classConfigVersionId: id,
     // Further modes require their actual services and published rubrics before activation.
     inputMode: z.enum(['text', 'mixed']),
-    assistance: z.literal('independent'),
+    assistance: assistanceModeSchema,
     scope: z.literal('full'),
     plannedMinutes: z.number().int().min(1).max(180),
     clientRequestId: requestKey,
@@ -142,6 +145,7 @@ export const classDraftSchema = z
     students: z.array(studentSchema).min(1).max(8),
     plannedMinutes: z.number().int().min(1).max(180),
     materialVersionId: id.nullable(),
+    assistance: assistanceModeSchema.optional(),
   })
   .strict()
   .refine(
@@ -234,7 +238,7 @@ export interface TrainingSession {
   classConfigVersionId: string;
   trainingConfig: {
     inputMode: 'text' | 'mixed';
-    assistance: 'independent';
+    assistance: AssistanceMode;
     scope: 'full' | 'segment';
     plannedMinutes: number;
   };
@@ -266,6 +270,7 @@ export interface ClassConfigDraft {
   students: Student[];
   plannedMinutes: number;
   materialVersionId: string | null;
+  assistance?: AssistanceMode;
 }
 export interface ClassroomEvent {
   id: string;
@@ -325,6 +330,7 @@ export interface TrainingState {
   reviewReports?: Record<string, ReviewReportRecord>;
   studentRuntimes?: Record<string, import('./student-runtime-contracts').StudentRuntime>;
   classroomTasks?: Record<string, import('./classroom-task-contracts').ClassroomTaskRuntime>;
+  assistantCoaches?: Record<string, import('./assistant-coach-contracts').AssistantCoachRuntime>;
   /** Immutable interpretation rows; source classroom events are never rewritten. */
   taskHistory?: Record<string, import('./classroom-task-contracts').ClassroomTaskEntry>;
   /** Transaction-local journal buffer; never encoded into owner records. */

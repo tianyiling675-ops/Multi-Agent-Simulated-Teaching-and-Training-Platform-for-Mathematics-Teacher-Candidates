@@ -175,10 +175,16 @@ export async function classroomSentenceResponse(
       await send({ type: 'done', sentences: count });
     } catch (error) {
       if (signal.aborted || error instanceof TrainingError) throw error;
-      // 仅在尚未发送任何一句音频、非发言权撤销、且开启了回退并配置了云端 TTS 时自动切回云端链路
-      if (count === 0 && localOmni.fallback && apiKey && !cloudDisabled) {
-        await runCloudPipeline(send, signal);
-        return;
+      // 仅在尚未发送任何一句音频且非发言权撤销时回退：默认切回云端未微调原生 Omni，显式配置 cloud_tts 才走传统 LLM+TTS
+      if (count === 0) {
+        if (localOmni.fallbackMode === 'omni') {
+          await send({ type: 'fallback', target: 'omni' });
+          return;
+        }
+        if (localOmni.fallbackMode === 'cloud_tts' && apiKey && !cloudDisabled) {
+          await runCloudPipeline(send, signal);
+          return;
+        }
       }
       throw error;
     }

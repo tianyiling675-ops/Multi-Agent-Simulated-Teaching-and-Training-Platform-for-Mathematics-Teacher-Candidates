@@ -167,6 +167,23 @@ export async function handleTrainingRequest(
         ),
       );
     }
+    if (resource === 'sessions' && action === 'assistant-hints' && path.length === 3) {
+      const { AssistantCoachService, assistantCoachGenerator } =
+        await import('./assistant-coach-service');
+      const coach = new AssistantCoachService(store, ownerId);
+      if (method === 'GET') {
+        const after = Number(new URL(request.url).searchParams.get('after') ?? '0');
+        return respond(await coach.read(id, Number.isFinite(after) ? after : 0));
+      }
+      if (method === 'PATCH') {
+        return respond(await coach.dismiss(id, await readBody(request, 2048)));
+      }
+      if (method === 'POST') {
+        const generator = await assistantCoachGenerator(request);
+        await coach.processOne(id, generator, request.signal);
+        return respond(await coach.read(id));
+      }
+    }
     if (resource === 'sessions' && action === 'face-evidence' && path.length === 3) {
       const { FaceEvidenceService } = await import('./face-evidence-service');
       const evidence = new FaceEvidenceService(store, ownerId);

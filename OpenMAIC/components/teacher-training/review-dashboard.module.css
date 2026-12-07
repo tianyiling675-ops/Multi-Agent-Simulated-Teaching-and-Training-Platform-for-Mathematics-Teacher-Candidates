@@ -1241,3 +1241,39 @@
     display: block;
   }
 }
+
+/* AI Assistant Xiaoju Review Card */
+.xiaojuReviewHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.xiaojuReviewAvatar {
+  width: 32px;
+  height: 38px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.xiaojuReviewHead strong {
+  display: block;
+  font-size: 13px;
+  color: #213d32;
+}
+.xiaojuReviewList {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid #e7ece3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.xiaojuReviewItem {
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid #e3e8de;
+  background: #fafbf8;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

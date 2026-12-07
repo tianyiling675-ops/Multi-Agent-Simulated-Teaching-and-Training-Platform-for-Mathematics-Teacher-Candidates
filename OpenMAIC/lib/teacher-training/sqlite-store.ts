@@ -40,6 +40,7 @@ export class SqliteTrainingStore implements TrainingStore {
       CREATE TABLE IF NOT EXISTS teacher_training_face_evidence (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,session_id));
       CREATE INDEX IF NOT EXISTS teacher_training_student_work ON teacher_training_records(json_extract(body,'$.workAt')) WHERE kind='studentRuntimes' AND json_extract(body,'$.pending')=1;
       CREATE INDEX IF NOT EXISTS teacher_training_task_work ON teacher_training_records(json_extract(body,'$.workAt')) WHERE kind='classroomTasks' AND json_extract(body,'$.pending')=1;
+      CREATE INDEX IF NOT EXISTS teacher_training_assistant_work ON teacher_training_records(json_extract(body,'$.workAt')) WHERE kind='assistantCoaches' AND json_extract(body,'$.pending')=1;
       CREATE TABLE IF NOT EXISTS teacher_training_student_journal (owner_id TEXT NOT NULL, session_id TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(owner_id,session_id,revision));`);
   }
   async readStudentHistory(
@@ -77,6 +78,15 @@ export class SqliteTrainingStore implements TrainingStore {
     return this.db
       .prepare(
         `SELECT body,owner_id AS owner_body,record_id FROM teacher_training_records WHERE kind='classroomTasks'
+      AND json_extract(body,'$.pending')=1 AND json_extract(body,'$.workAt')<=CAST(? AS INTEGER) ORDER BY json_extract(body,'$.workAt') LIMIT 16`,
+      )
+      .all(String(now))
+      .map((row) => ({ ownerId: row.owner_body, sessionId: row.record_id }));
+  }
+  async listAssistantWork(now: number) {
+    return this.db
+      .prepare(
+        `SELECT body,owner_id AS owner_body,record_id FROM teacher_training_records WHERE kind='assistantCoaches'
       AND json_extract(body,'$.pending')=1 AND json_extract(body,'$.workAt')<=CAST(? AS INTEGER) ORDER BY json_extract(body,'$.workAt') LIMIT 16`,
       )
       .all(String(now))

@@ -173,6 +173,7 @@ export function useTrainingWorkspace(initialLocation: TrainingLocation) {
             students: config.students,
             plannedMinutes: config.plannedMinutes,
             materialVersionId: selected,
+            assistance: config.assistance ?? 'coached',
           }
         : defaultClassForm(selected);
       setDetail(project);
@@ -332,7 +333,7 @@ export function useTrainingWorkspace(initialLocation: TrainingLocation) {
         materialVersionId: form.materialVersionId,
         classConfigVersionId: config.id,
         inputMode: 'mixed',
-        assistance: 'independent',
+        assistance: form.assistance,
         scope: 'full',
         plannedMinutes: form.plannedMinutes,
         clientRequestId: operation,

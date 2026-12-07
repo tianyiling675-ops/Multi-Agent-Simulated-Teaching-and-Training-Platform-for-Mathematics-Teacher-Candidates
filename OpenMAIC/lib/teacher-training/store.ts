@@ -22,6 +22,7 @@ export interface TrainingStore {
   ): Promise<import('./student-runtime-contracts').StudentTransition[]>;
   listStudentWork(now: number): Promise<{ ownerId: string; sessionId: string }[]>;
   listTaskWork?(now: number): Promise<{ ownerId: string; sessionId: string }[]>;
+  listAssistantWork?(now: number): Promise<{ ownerId: string; sessionId: string }[]>;
   readFaceEvidence(ownerId: string, sessionId: string): Promise<FaceEvidence>;
   updateFaceEvidence(
     ownerId: string,
