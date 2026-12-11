@@ -21,6 +21,8 @@ services:
       NODE_OPTIONS: --max-old-space-size=512
       DATABASE_URL: postgres://pedametri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/pedametri
       DOCUMENT_CONVERTER_URL: http://documents:9040
+      TEACHER_VOICE_INTERNAL_URL: http://voice:9041
+      LIVEKIT_INTERNAL_URL: ws://host.docker.internal:7880
       RENDER_SERVICE_URL: ''
       TRUST_PROXY_HEADERS: 'true'
     ports:
@@ -83,8 +85,7 @@ services:
       context: ../..
       dockerfile: deploy/aliyun/voice.Dockerfile
       args:
-        NODE_IMAGE: public.ecr.aws/docker/library/node:22-alpine
-        ALPINE_MIRROR: mirrors.aliyun.com
+        NODE_IMAGE: public.ecr.aws/docker/library/node:22-bookworm-slim
         NPM_REGISTRY: https://registry.npmmirror.com
     env_file: ../../.env.production
     environment:
@@ -92,12 +93,28 @@ services:
       TEACHER_VOICE_HOST: 0.0.0.0
       TEACHER_VOICE_PORT: '9041'
       TEACHER_VOICE_MAX_UPSTREAMS: '9'
-      NODE_OPTIONS: --max-old-space-size=64
+      LIVEKIT_INTERNAL_URL: ws://host.docker.internal:7880
+      NODE_OPTIONS: --max-old-space-size=128
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '127.0.0.1:9041:9041'
     networks: [default, backend]
-    mem_limit: 192m
+    mem_limit: 256m
     init: true
+    restart: unless-stopped
+    logging: *logging
+
+  livekit:
+    image: ${LIVEKIT_IMAGE:-livekit/livekit-server:latest}
+    profiles: [livekit]
+    command: ['--config', '/etc/livekit.yaml', '--node-ip', '${LIVEKIT_NODE_IP:-}']
+    environment:
+      LIVEKIT_KEYS: '${LIVEKIT_API_KEY:-}: ${LIVEKIT_API_SECRET:-}'
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    network_mode: host
+    mem_limit: 128m
     restart: unless-stopped
     logging: *logging
 
@@ -108,6 +125,8 @@ services:
       SITE_ADDRESS: ${SITE_ADDRESS:-}
       # The server's outbound HTTP/2 connection to ACME stalls; HTTP/1.1 works.
       GODEBUG: http2client=0
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
     ports:
       - '80:80'
       - '443:443'

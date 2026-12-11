@@ -20,6 +20,13 @@
             header_up X-Forwarded-Proto {scheme}
         }
     }
+    handle_path /livekit* {
+        reverse_proxy host.docker.internal:7880 {
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Proto {scheme}
+        }
+    }
     handle {
         reverse_proxy app:3000 {
             header_up X-Forwarded-For {remote_host}

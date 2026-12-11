@@ -335,19 +335,72 @@ it.each([1, 2, 5, 8])(
 );
 
 it('supplies all voice students only the revealed slide fragments', async () => {
-  const f=await fixture(3);
-  await f.store.update(owner,(state)=>{
-    state.materials[f.session.materialVersionId].content.pages=[{id:'p',title:'Page',source:'uploaded',canvas:{...blankSlide('p'),elements:[{id:'answer',type:'text',left:0,top:0,width:100,height:30,rotate:0,content:'<p>VOICE_HIDDEN_628193</p>',defaultFontName:'Arial',defaultColor:'#000'}],pptxPlayback:{version:1,initial:[],steps:[[{elementId:'answer',action:'show',filter:'fade',delayMs:0,durationMs:100}]],warnings:[]}} as never}];
+  const f = await fixture(3);
+  await f.store.update(owner, (state) => {
+    state.materials[f.session.materialVersionId].content.pages = [
+      {
+        id: 'p',
+        title: 'Page',
+        source: 'uploaded',
+        canvas: {
+          ...blankSlide('p'),
+          elements: [
+            {
+              id: 'answer',
+              type: 'text',
+              left: 0,
+              top: 0,
+              width: 100,
+              height: 30,
+              rotate: 0,
+              content: '<p>VOICE_HIDDEN_628193</p>',
+              defaultFontName: 'Arial',
+              defaultColor: '#000',
+            },
+          ],
+          pptxPlayback: {
+            version: 1,
+            initial: [],
+            steps: [
+              [
+                {
+                  elementId: 'answer',
+                  action: 'show',
+                  filter: 'fade',
+                  delayMs: 0,
+                  durationMs: 100,
+                },
+              ],
+            ],
+            warnings: [],
+          },
+        } as never,
+      },
+    ];
   });
-  let rt=await f.runtime();
-  await f.service.submitEvent(f.session.id,{type:'page_exposure',pageId:'p',step:0,expectedRevision:rt.session.revision,clientEventId:randomUUID()});
-  const claim=await f.api('room-claim',{origin});
+  let rt = await f.runtime();
+  await f.service.submitEvent(f.session.id, {
+    type: 'page_exposure',
+    pageId: 'p',
+    step: 0,
+    expectedRevision: rt.session.revision,
+    clientEventId: randomUUID(),
+  });
+  const claim = await f.api('room-claim', { origin });
   expect(claim.students).toHaveLength(3);
-  for(const student of claim.students)expect(student.instructions).not.toContain('VOICE_HIDDEN_628193');
-  rt=await f.runtime();
-  await f.service.submitEvent(f.session.id,{type:'page_exposure',pageId:'p',step:1,expectedRevision:rt.session.revision,clientEventId:randomUUID()});
-  const shown=await f.api('room-sync');
-  for(const student of shown.students)expect(student.instructions).toContain('VOICE_HIDDEN_628193');
+  for (const student of claim.students)
+    expect(student.instructions).not.toContain('VOICE_HIDDEN_628193');
+  rt = await f.runtime();
+  await f.service.submitEvent(f.session.id, {
+    type: 'page_exposure',
+    pageId: 'p',
+    step: 1,
+    expectedRevision: rt.session.revision,
+    clientEventId: randomUUID(),
+  });
+  const shown = await f.api('room-sync');
+  for (const student of shown.students)
+    expect(student.instructions).toContain('VOICE_HIDDEN_628193');
 });
 
 it('waits for the newest display acknowledgement before allowing a new student answer', async () => {
@@ -1515,9 +1568,9 @@ it('delivers supplementary text within the existing room and generates without a
     .at(-1);
   expect(configuration?.session.instructions).toContain(message.text);
   const sent = f.worker('s0').sent;
-  const textIndex = sent.findIndex(p => p.type === 'conversation.item.create');
+  const textIndex = sent.findIndex((p) => p.type === 'conversation.item.create');
   expect(sent[textIndex].item.content).toEqual([{ type: 'input_text', text: message.text }]);
-  expect(sent.findIndex(p => p.type === 'response.create')).toBeGreaterThan(textIndex);
+  expect(sent.findIndex((p) => p.type === 'response.create')).toBeGreaterThan(textIndex);
   f.client.receive(message);
   await vi.waitFor(() =>
     expect(f.client.sent.filter((packet) => packet.type === 'teacher-text-saved')).toHaveLength(2),
@@ -1540,15 +1593,28 @@ it('waits for the matching native text item acknowledgement before generating', 
   const worker = f.worker('s0');
   worker.deferTextItems = true;
   const id = randomUUID();
-  f.client.receive({ type: 'teacher-text', id, text: '请只说长方形的对角线等长。', intent: 'question' });
+  f.client.receive({
+    type: 'teacher-text',
+    id,
+    text: '请只说长方形的对角线等长。',
+    intent: 'question',
+  });
   await vi.waitFor(() => expect(f.client.sent).toContainEqual({ type: 'teacher-text-saved', id }));
   await f.select('s0');
-  await vi.waitFor(() => expect(worker.sent.some(p => p.type === 'conversation.item.create')).toBe(true));
-  const item = worker.sent.find(p => p.type === 'conversation.item.create')!.item;
+  await vi.waitFor(() =>
+    expect(worker.sent.some((p) => p.type === 'conversation.item.create')).toBe(true),
+  );
+  const item = worker.sent.find((p) => p.type === 'conversation.item.create')!.item;
   expect(f.generated('s0')).toBe(0);
-  worker.receive({ type: 'conversation.item.created', item: { ...item, id: 'stale_item', content: [{type:'input_text',text:'这是上一条输入'}] } });
+  worker.receive({
+    type: 'conversation.item.created',
+    item: { ...item, id: 'stale_item', content: [{ type: 'input_text', text: '这是上一条输入' }] },
+  });
   expect(f.generated('s0')).toBe(0);
-  worker.receive({ type: 'conversation.item.created', item: { ...item, id: 'provider_assigned_item' } });
+  worker.receive({
+    type: 'conversation.item.created',
+    item: { ...item, id: 'provider_assigned_item' },
+  });
   await vi.waitFor(() => expect(f.generated('s0')).toBe(1));
   await f.close();
 });
@@ -1876,16 +1942,34 @@ it('journals validated playback transitions independently and rejects revoked or
   const before = await f.runtime();
   await f.api('room-playback', { ...packet, sequence: 1, phase: 'preparing' });
   await f.api('room-playback', { ...packet, sequence: 2, phase: 'playing' });
-  expect(await f.api('room-playback', { ...packet, sequence: 2, phase: 'playing' })).toEqual({ accepted: false });
+  expect(await f.api('room-playback', { ...packet, sequence: 2, phase: 'playing' })).toEqual({
+    accepted: false,
+  });
   await f.api('room-yield');
-  expect(await f.api('room-playback', { ...packet, sequence: 3, phase: 'playing' })).toEqual({ accepted: false });
+  expect(await f.api('room-playback', { ...packet, sequence: 3, phase: 'playing' })).toEqual({
+    accepted: false,
+  });
   await f.api('room-playback', { ...packet, sequence: 4, phase: 'idle' });
-  const review = await readStudentRuntimeReview(f.store, owner, f.session.id, new URLSearchParams());
-  expect(review.entries.filter(e => e.kind === 'delivery').map(e => e.state.delivery)).toEqual(['preparing', 'playing', 'idle']);
+  const review = await readStudentRuntimeReview(
+    f.store,
+    owner,
+    f.session.id,
+    new URLSearchParams(),
+  );
+  expect(review.entries.filter((e) => e.kind === 'delivery').map((e) => e.state.delivery)).toEqual([
+    'preparing',
+    'playing',
+    'idle',
+  ]);
   expect((await f.runtime()).session.seq).toBe(before.session.seq);
   await f.getTicket();
-  await expect(f.api('room-playback', { ...packet, sequence: 5, phase: 'idle' })).rejects.toMatchObject({ code: 'VOICE_CALL_ENDED' });
-  expect((await readStudentRuntimeReview(f.store, owner, f.session.id, new URLSearchParams())).entries.length).toBeGreaterThan(review.entries.length);
+  await expect(
+    f.api('room-playback', { ...packet, sequence: 5, phase: 'idle' }),
+  ).rejects.toMatchObject({ code: 'VOICE_CALL_ENDED' });
+  expect(
+    (await readStudentRuntimeReview(f.store, owner, f.session.id, new URLSearchParams())).entries
+      .length,
+  ).toBeGreaterThan(review.entries.length);
 });
 
 it('maps the saved teacher event id to the active draft inputId and avoids duplicating it in publicEvidence', async () => {
@@ -2167,6 +2251,121 @@ it('handles room-sync and room-check-output via readSession without acquiring ow
   } finally {
     updateSpy.mockRestore();
     updateSessionSpy.mockRestore();
+    readSessionSpy.mockRestore();
+  }
+  await f.api('room-close');
+});
+
+it('strips layout geometry from voice instructions and avoids duplicating publicEvents in room-observe', async () => {
+  let observedPayload = '';
+  vi.mocked(trainingModel).mockResolvedValue(async (_system, prompt) => {
+    observedPayload = prompt;
+    return JSON.stringify({
+      decision: 'quiet',
+      kind: 'question',
+      reason: '暂无疑问',
+      evidenceIds: [],
+    });
+  });
+  const f = await fixture(2, 'proactive');
+  const claim = await f.api('room-claim', { origin });
+  const instr = claim.students[0].instructions as string;
+  expect(instr).not.toContain('"left":');
+  expect(instr).not.toContain('"top":');
+  expect(instr).not.toContain('"viewBox":');
+  expect(instr).not.toContain('"learning":');
+  const inputId = randomUUID();
+  await f.api('room-input', { inputId });
+  await f.api('room-draft', {
+    inputId,
+    revision: 1,
+    confirmed: '我们先看这步变形。',
+    tentative: '',
+    stopped: true,
+    final: false,
+  });
+  await f.api('room-observe', { inputId, revision: 1, studentId: 's0' });
+  const parsed = JSON.parse(observedPayload) as { self: string; publicEvidence: unknown[] };
+  expect(typeof parsed.self).toBe('string');
+  expect(parsed.self).not.toContain('"publicEvents"');
+  expect(parsed.self).not.toContain('"left":');
+  expect(Array.isArray(parsed.publicEvidence)).toBe(true);
+  await f.api('room-close');
+});
+
+it('skips duplicate room-observe rounds when final ASR matches the already observed streaming draft', async () => {
+  let observeCalls = 0;
+  vi.mocked(trainingModel).mockResolvedValue(async (system, prompt) => {
+    if (system.includes('ready')) return '{"ready":true}';
+    observeCalls++;
+    const data = JSON.parse(prompt) as { inputId: string };
+    return JSON.stringify({
+      decision: 'keep',
+      kind: 'question',
+      reason: '为什么要除以 x？',
+      evidenceIds: [data.inputId],
+      opportunity: 'wait',
+    });
+  });
+  const f = await gateway(2, { participation: 'proactive' });
+  const nativeId = 'item_dedup_observe';
+  f.listener.receive({ type: 'input_audio_buffer.speech_started', item_id: nativeId });
+  f.client.emit('message', Buffer.alloc(640), true);
+  f.listener.receive({
+    type: 'conversation.item.input_audio_transcription.delta',
+    item_id: nativeId,
+    text: '两边直接除以x吗？',
+    stash: '',
+  });
+  f.listener.receive({ type: 'input_audio_buffer.speech_stopped', item_id: nativeId });
+  await vi.waitFor(() => expect(observeCalls).toBe(2));
+  f.listener.receive({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: nativeId,
+    transcript: '两边直接除以x吗',
+  });
+  await vi.waitFor(() => expect(f.generated('s0') + f.generated('s1')).toBe(1), { timeout: 3000 });
+  expect(observeCalls).toBe(2);
+  await f.close();
+});
+
+it('completes roll-call in one atomic room-select round-trip when a saved teacher input is ready', async () => {
+  const f = await fixture(3, 'proactive');
+  await f.api('room-claim', { origin });
+  await f.api('room-status', { studentId: 's0', phase: 'listening' });
+  const inputId = await f.input('这道题第一步怎么做？');
+  const responseId = randomUUID();
+  const selected = await f.api('room-select', {
+    studentId: 's0',
+    commandId: randomUUID(),
+    compact: true,
+    planInputId: inputId,
+    planResponseId: responseId,
+  });
+  expect(selected.plan?.output?.id).toBe(responseId);
+  expect(selected.plan?.output?.studentId).toBe('s0');
+  expect(selected.plan?.instructions).toContain('老师点名');
+  expect(
+    selected.students.every((s: { instructions?: string }) => s.instructions === undefined),
+  ).toBe(true);
+  expect(
+    (await f.api('room-check-output', { responseId, epoch: selected.plan.output.epoch })).active,
+  ).toBe(true);
+  await f.api('room-close');
+});
+
+it('caches immutable frozen material across room-sync calls after room-claim', async () => {
+  const f = await fixture(2, 'reactive');
+  await f.api('room-claim', { origin });
+  const readSessionSpy = vi.spyOn(f.store, 'readSession');
+  try {
+    await f.api('room-sync');
+    await f.api('room-sync');
+    expect(readSessionSpy).toHaveBeenCalledTimes(2);
+    for (const call of readSessionSpy.mock.calls) {
+      expect(call[2]?.includeMaterial).toBe(false);
+    }
+  } finally {
     readSessionSpy.mockRestore();
   }
   await f.api('room-close');

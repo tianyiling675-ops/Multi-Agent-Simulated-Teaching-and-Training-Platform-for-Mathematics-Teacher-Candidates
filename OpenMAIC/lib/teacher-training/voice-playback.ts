@@ -3,6 +3,8 @@
 type PlayingResponse = {
   id: string;
   nodes: Map<AudioBufferSourceNode, { start: number; duration: number }>;
+  /** Merged contiguous [start, end) audio playback spans so outputLatency across chunk boundaries never flickers back to 'preparing'. */
+  spans: { start: number; end: number }[];
   played: number;
   scheduled: number;
   nextStart: number;
@@ -58,15 +60,21 @@ export function createPlayback(
       timestamp && timestamp > 0
         ? timestamp
         : context.currentTime - (context.outputLatency || context.baseLatency || 0);
+    if (response.spans.length > 32) {
+      while (response.spans.length > 16 && response.spans[0].end <= clock - 1)
+        response.spans.shift();
+    }
+    const audioAtOutput = response.spans.some(({ start, end }) => clock >= start && clock < end);
+    const hasPendingSpan = response.spans.some(({ end }) => clock < end);
     setPlaying(
       response,
-      context.state === 'running' &&
-        (Array.from(response.nodes.values()).some(
-          ({ start, duration }) => clock >= start && clock < start + duration,
-        ) ||
-          (response.playing && !!response.drain)),
+      context.state === 'running' && (audioAtOutput || (response.playing && !!response.drain)),
     );
-    if (response.nodes.size || response.sentences.some((sentence) => !sentence.reported))
+    if (
+      response.nodes.size ||
+      hasPendingSpan ||
+      response.sentences.some((sentence) => !sentence.reported)
+    )
       response.monitor = setTimeout(() => {
         response.monitor = undefined;
         monitorOutput(response);
@@ -148,6 +156,7 @@ export function createPlayback(
       current = {
         id,
         nodes: new Map(),
+        spans: [],
         played: 0,
         scheduled: 0,
         nextStart: 0,
@@ -177,8 +186,15 @@ export function createPlayback(
       node.buffer = buffer;
       node.connect(context.destination);
       const start = Math.max(context.currentTime + 0.035, response.nextStart);
-      response.nextStart = start + buffer.duration;
+      const end = start + buffer.duration;
+      response.nextStart = end;
       response.scheduled += buffer.duration;
+      const lastSpan = response.spans[response.spans.length - 1];
+      if (lastSpan && lastSpan.end >= start - 0.005) {
+        lastSpan.end = Math.max(lastSpan.end, end);
+      } else {
+        response.spans.push({ start, end });
+      }
       response.nodes.set(node, { start, duration: buffer.duration });
       node.onended = () => {
         response.nodes.delete(node);

@@ -108,3 +108,28 @@ it('ignores a stale resume after another hold replaces it', async () => {
   expect(await f.player.resume('response', 'second')).toBe(true);
   f.player.stop();
 });
+
+it('does not flicker back to preparing across back-to-back chunk boundaries with outputLatency', async () => {
+  const onPlaying = vi.fn();
+  const f = fixture(onPlaying);
+  const ctx = f.context as unknown as { currentTime: number; outputLatency: number };
+  ctx.outputLatency = 0.06;
+  try {
+    // Enqueue a second contiguous 1s chunk immediately after the first (scheduled [0.035, 1.035] and [1.035, 2.035])
+    f.player.enqueue('response', Buffer.alloc(48000).toString('base64'));
+    ctx.currentTime = 0.3;
+    await vi.waitFor(() => expect(onPlaying).toHaveBeenLastCalledWith('response', true));
+    const callsBeforeBoundary = onPlaying.mock.calls.length;
+
+    // Chunk 0 ends at currentTime=1.035, while speaker clock = 1.035 - 0.06 = 0.975 (< chunk1.start = 1.035)
+    ctx.currentTime = 1.035;
+    f.nodes[0].onended?.();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    // Must remain playing continuously without toggling back to preparing
+    expect(onPlaying.mock.calls.length).toBe(callsBeforeBoundary);
+    expect(f.player.playing).toBe(true);
+  } finally {
+    f.player.stop();
+  }
+});

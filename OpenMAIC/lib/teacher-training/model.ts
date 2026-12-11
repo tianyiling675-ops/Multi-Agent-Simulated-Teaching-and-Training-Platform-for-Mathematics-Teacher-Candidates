@@ -112,10 +112,13 @@ export async function trainingModel(
       },
       'teacher-training',
       undefined,
-      // Short classroom decisions have a tight deadline and JSON token budget.
+      // Classroom interaction, student responses, observation, and task recognition
+      // require low latency and bounded JSON/speech output.
       // Keep explicit operator choices, but do not inherit a model's slow thinking default.
       resolved.thinkingConfig ??
-        (['teacher-interaction', 'classroom-task'].includes(stage)
+        (['teacher-interaction', 'classroom-task', 'student-observation', 'chat-adapter'].includes(
+          stage,
+        )
           ? { mode: 'disabled' }
           : undefined),
     );

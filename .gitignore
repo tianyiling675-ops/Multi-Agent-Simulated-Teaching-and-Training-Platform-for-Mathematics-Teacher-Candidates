@@ -47,6 +47,7 @@ server-providers*.yml
 /OpenMAIC/deploy/aliyun/*
 !/OpenMAIC/deploy/aliyun/compose.yml
 !/OpenMAIC/deploy/aliyun/Caddyfile
+!/OpenMAIC/deploy/aliyun/livekit.yaml
 !/OpenMAIC/deploy/aliyun/voice.Dockerfile
 !/OpenMAIC/deploy/aliyun/backup.sh
 !/OpenMAIC/deploy/aliyun/local-build.sh

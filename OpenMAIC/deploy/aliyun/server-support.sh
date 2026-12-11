@@ -12,8 +12,7 @@ printf 1073741824 | sudo tee "$cgroup/memory.swap.max" >/dev/null
 printf '100000 100000' | sudo tee "$cgroup/cpu.max" >/dev/null
 sudo docker buildx build --progress plain --load --cgroup-parent pedametri-support-build \
   --file deploy/aliyun/voice.Dockerfile \
-  --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine \
-  --build-arg ALPINE_MIRROR=mirrors.aliyun.com \
+  --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:22-bookworm-slim \
   --build-arg NPM_REGISTRY=https://registry.npmmirror.com \
   -t pedametri-voice:aliyun .
 sudo docker buildx build --progress plain --load --cgroup-parent pedametri-support-build \

@@ -290,22 +290,22 @@ class OmniRuntime:
                 for _, _, task in pending_tasks:
                     task.cancel()
                 return
+            # 无论 Thinker 是否持续吐 token，只要队首句子的 TTS 已完成就立刻推出，避免拖到整段生成结束
+            while pending_tasks and pending_tasks[0][2].done():
+                idx, seg, task = pending_tasks.pop(0)
+                pcm = await task
+                if pcm and not cancel_event.is_set():
+                    yield {
+                        "type": "sentence",
+                        "index": idx,
+                        "displayText": seg,
+                        "spokenText": seg,
+                        "durationMs": round(len(pcm) / 48),
+                        "pcm": base64.b64encode(pcm).decode("ascii"),
+                    }
             try:
                 kind, payload = await asyncio.to_thread(text_queue.get, True, 0.05)
             except queue.Empty:
-                # 顺便把已经合成好的最前一句立即推送
-                while pending_tasks and pending_tasks[0][2].done():
-                    idx, seg, task = pending_tasks.pop(0)
-                    pcm = await task
-                    if pcm and not cancel_event.is_set():
-                        yield {
-                            "type": "sentence",
-                            "index": idx,
-                            "displayText": seg,
-                            "spokenText": seg,
-                            "durationMs": round(len(pcm) / 48),
-                            "pcm": base64.b64encode(pcm).decode("ascii"),
-                        }
                 continue
 
             if kind == "error":

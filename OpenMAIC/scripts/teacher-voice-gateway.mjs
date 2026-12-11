@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -9,6 +9,7 @@ import {
   createUpstreamBudget,
   verifiedSegmentProbe,
 } from './teacher-classroom-voice.mjs';
+import { joinLiveKitClassroom } from './teacher-voice-livekit.mjs';
 
 const MAX_BUFFER = 512 * 1024;
 const iso = () => new Date().toISOString();
@@ -644,6 +645,120 @@ function connectLegacyVoiceClient(
   client.once('close', finish);
 }
 
+function sameSecret(a, b) {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function readJsonBody(request, limit = 16_384) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw Object.assign(new Error('Invalid JSON'), { status: 400 });
+  }
+}
+
+export function createGatewayHttpHandler({
+  secret,
+  sockets,
+  livekitRooms,
+  livekitInternalUrl,
+  joinLiveKit = joinLiveKitClassroom,
+  classroomOptions,
+}) {
+  return async (request, res) => {
+    if (request.method === 'GET' && request.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          wsClients: sockets.clients.size,
+          livekitRooms: livekitRooms.size,
+        }),
+      );
+      return;
+    }
+    if (request.method !== 'POST' || request.url !== '/internal/livekit/join') {
+      res.writeHead(404).end();
+      return;
+    }
+    const provided = String(request.headers['x-training-voice-secret'] ?? '');
+    if (!sameSecret(provided, secret)) {
+      res.writeHead(403, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'VOICE_BRIDGE_DENIED', message: '网关鉴权失败。' }));
+      return;
+    }
+    if (sockets.clients.size + livekitRooms.size >= 16) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'VOICE_CAPACITY_FULL', message: '当前在线课堂已达上限。' }));
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(request);
+    } catch (error) {
+      res.writeHead(error.status || 400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'INVALID_REQUEST', message: '请求参数无效。' }));
+      return;
+    }
+    const roomName = typeof body?.roomName === 'string' ? body.roomName.trim() : '';
+    const agentToken = typeof body?.agentToken === 'string' ? body.agentToken.trim() : '';
+    const origin = typeof body?.origin === 'string' ? body.origin.trim() : '';
+    const livekitUrl =
+      (typeof body?.livekitUrl === 'string' && body.livekitUrl.trim()) || livekitInternalUrl;
+    if (
+      !roomName ||
+      !/^[a-zA-Z0-9_-]{1,120}$/.test(roomName) ||
+      !agentToken ||
+      agentToken.length > 4096 ||
+      !origin ||
+      !livekitUrl
+    ) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'INVALID_REQUEST', message: '缺少 LiveKit 房间参数。' }));
+      return;
+    }
+    if (livekitRooms.has(roomName)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ joined: true, roomName }));
+      return;
+    }
+    try {
+      const handle = await joinLiveKit({
+        roomName,
+        agentToken,
+        livekitUrl,
+        origin,
+        connectClassroom: connectClassroomVoiceClient,
+        options: classroomOptions,
+        onClosed: () => {
+          livekitRooms.delete(roomName);
+        },
+      });
+      livekitRooms.set(roomName, handle);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ joined: true, roomName }));
+    } catch (error) {
+      livekitRooms.delete(roomName);
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          code: 'LIVEKIT_JOIN_FAILED',
+          message: error instanceof Error ? error.message : 'LiveKit 课堂语音接入失败。',
+        }),
+      );
+    }
+  };
+}
+
 function startGateway() {
   const key = process.env.TEACHER_VOICE_QWEN_API_KEY?.trim();
   const workspace = process.env.TEACHER_VOICE_QWEN_WORKSPACE?.trim();
@@ -666,32 +781,49 @@ function startGateway() {
     segmentedInput = verifiedSegmentProbe(report);
     if (!segmentedInput) throw new Error('分段能力探测未通过，不能启用句中发言。');
   }
-  const server = createServer((_request, res) => res.writeHead(404).end());
   const maxUpstreams = Number(process.env.TEACHER_VOICE_MAX_UPSTREAMS || 64);
   if (!Number.isInteger(maxUpstreams) || maxUpstreams < 2)
     throw new Error('TEACHER_VOICE_MAX_UPSTREAMS 必须是大于等于 2 的整数。');
   const budget = createUpstreamBudget(maxUpstreams);
   const sockets = createVoiceWebSocketServer();
+  const livekitRooms = new Map();
+  const classroomOptions = {
+    bridge,
+    budget,
+    segmentedInput,
+    streamResponse: responseOptions.streamResponse,
+    connectProvider: () =>
+      new WebSocket(upstream, {
+        headers: { Authorization: `Bearer ${key}` },
+        handshakeTimeout: 8_000,
+        maxPayload: 1024 * 1024,
+        perMessageDeflate: false,
+      }),
+    voice: process.env.TEACHER_VOICE_QWEN_VOICE?.trim() || 'Tina',
+  };
+  const livekitInternalUrl = process.env.LIVEKIT_INTERNAL_URL?.trim() || 'ws://127.0.0.1:7880';
+  const server = createServer(
+    createGatewayHttpHandler({
+      secret,
+      sockets,
+      livekitRooms,
+      livekitInternalUrl,
+      classroomOptions,
+    }),
+  );
   server.on('upgrade', (request, socket, head) => {
-    if (request.url !== '/voice' || !request.headers.origin || sockets.clients.size >= 16) {
+    if (
+      request.url !== '/voice' ||
+      !request.headers.origin ||
+      sockets.clients.size + livekitRooms.size >= 16
+    ) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
       return;
     }
     sockets.handleUpgrade(request, socket, head, (client) => {
       connectVoiceClient(client, {
         origin: request.headers.origin,
-        bridge,
-        budget,
-        segmentedInput,
-        streamResponse: responseOptions.streamResponse,
-        connectProvider: () =>
-          new WebSocket(upstream, {
-            headers: { Authorization: `Bearer ${key}` },
-            handshakeTimeout: 8_000,
-            maxPayload: 1024 * 1024,
-            perMessageDeflate: false,
-          }),
-        voice: process.env.TEACHER_VOICE_QWEN_VOICE?.trim() || 'Tina',
+        ...classroomOptions,
       });
     });
   });

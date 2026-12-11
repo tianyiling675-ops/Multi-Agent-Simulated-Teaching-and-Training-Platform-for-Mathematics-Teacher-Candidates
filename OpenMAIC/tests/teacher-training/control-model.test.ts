@@ -14,7 +14,15 @@ it.each([
     configured: { mode: 'enabled' as const },
     expected: { mode: 'enabled' },
   },
-  { stage: 'chat-adapter' as const, configured: undefined, expected: undefined },
+  { stage: 'classroom-task' as const, configured: undefined, expected: { mode: 'disabled' } },
+  { stage: 'student-observation' as const, configured: undefined, expected: { mode: 'disabled' } },
+  { stage: 'chat-adapter' as const, configured: undefined, expected: { mode: 'disabled' } },
+  {
+    stage: 'chat-adapter' as const,
+    configured: { mode: 'enabled' as const },
+    expected: { mode: 'enabled' },
+  },
+  { stage: 'scene-outlines-stream' as const, configured: undefined, expected: undefined },
 ])(
   'uses bounded classroom-control defaults while honoring the operator ($stage, $configured)',
   async ({ stage, configured, expected }) => {

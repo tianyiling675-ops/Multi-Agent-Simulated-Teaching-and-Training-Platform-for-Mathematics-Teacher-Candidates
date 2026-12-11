@@ -9,7 +9,11 @@ import {
   createStudentSpeechPlayer,
   studentSpeechOptions,
 } from '@/lib/teacher-training/student-speech';
-import { openTeacherVoice, type VoiceStatus } from '@/lib/teacher-training/voice-client';
+import {
+  openTeacherVoice,
+  type VoiceStatus,
+  type VoiceTicket,
+} from '@/lib/teacher-training/voice-client';
 import { stepCount, type DisplayState } from '@/lib/teacher-training/playback';
 import {
   hasUnpaintedSlideDisplay,
@@ -584,10 +588,10 @@ export function useTeacherClassroomController(sessionId: string) {
           if (!(await draining))
             throw new Error('上一课堂连接未确认保存，请先检查记录并恢复课堂。');
           signal.throwIfAborted();
-          const ticket = await trainingApi<{ url: string; ticket: string }>(
+          const ticket = await trainingApi<VoiceTicket>(
             `sessions/${sessionId}/classroom-voice-ticket`,
             { clientRequestId: roomId, participation: 'proactive' },
-            { signal, timeoutMs: 6000 },
+            { signal, timeoutMs: 10000 },
           );
           if (signal.aborted) {
             await release();

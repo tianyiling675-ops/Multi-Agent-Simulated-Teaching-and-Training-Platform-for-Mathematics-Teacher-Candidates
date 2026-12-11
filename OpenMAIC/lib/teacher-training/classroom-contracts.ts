@@ -225,6 +225,8 @@ export interface ClassroomVoiceRoom {
     tentative: string;
     stopped: boolean;
     final: boolean;
+    matchedFromVersion?: number;
+    matchedToVersion?: number;
   };
   thoughts?: Record<string, StudentSpeechIntent>;
   questionRevision?: number;

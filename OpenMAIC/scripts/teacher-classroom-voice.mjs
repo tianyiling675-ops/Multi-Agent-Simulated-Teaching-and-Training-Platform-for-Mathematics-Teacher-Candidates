@@ -48,6 +48,35 @@ export function verifiedSegmentProbe(report) {
     report.errors.length === 0
   );
 }
+const QUESTION_ENDING_RE =
+  /([？?]\s*$|(吗|呢|为什么|怎么|多少|哪[个些里位]|对不对|是不是|可以吗|行不行|请.{0,12}[回答说讲]|大家想一想|谁来[说答讲])[？?。！!]?\s*$)/;
+
+function floorDelayMs(input) {
+  const targetMs = QUESTION_ENDING_RE.test(input?.confirmed ?? '') ? 250 : 750;
+  const elapsed = Date.now() - (input?.stoppedAt ?? 0);
+  return Math.max(targetMs === 250 ? 120 : 150, targetMs - elapsed);
+}
+
+function logTurnLatency(active) {
+  const m = active?.metrics;
+  if (!m) return;
+  const now = Date.now();
+  console.info(
+    JSON.stringify({
+      event: 'classroom-turn-latency',
+      trigger: m.trigger,
+      mode: active.sentenceMode ? 'sentence' : 'omni',
+      ...(m.startedAt ? { totalToFirstAudioMs: now - m.startedAt } : {}),
+      ...(m.startedAt && m.plannedAt ? { planMs: m.plannedAt - m.startedAt } : {}),
+      ...(m.plannedAt && m.configuredAt ? { configMs: m.configuredAt - m.plannedAt } : {}),
+      ...(m.configuredAt && m.firstAudioAt
+        ? { modelFirstAudioMs: m.firstAudioAt - m.configuredAt }
+        : {}),
+      ...(m.firstAudioAt ? { authCheckMs: now - m.firstAudioAt } : {}),
+    }),
+  );
+}
+
 const defaultBudget = createUpstreamBudget();
 
 export function connectClassroomVoiceClient(
@@ -262,11 +291,26 @@ export function connectClassroomVoiceClient(
   }
   function configure(worker, config) {
     if (!worker.ready || worker.failed) return;
-    if (worker.configuring) {
+    worker.configQueue ??= [];
+    if (worker.configQueue.length === 0 && worker.appliedInstructions === config.instructions) {
+      if (config.seq !== undefined) status(worker, worker.phase, config.seq);
+      if (config.request && worker.request === config.request) {
+        config.request.configured = true;
+        if (config.request.metrics) config.request.metrics.configuredAt = Date.now();
+        generate(worker);
+      }
+      return;
+    }
+    // Coalesce non-urgent background sync updates, but pipeline urgent answer configs immediately
+    // so call-on / response generation never waits behind an in-flight background session.update RTT.
+    if (worker.configQueue.length > 0 && !config.request) {
       worker.nextConfig = config;
       return;
     }
-    worker.configuring = config;
+    if (config.request && worker.nextConfig && !worker.nextConfig.request) {
+      worker.nextConfig = undefined;
+    }
+    worker.configQueue.push(config);
     if (
       !send(worker.socket, {
         type: 'session.update',
@@ -346,6 +390,7 @@ export function connectClassroomVoiceClient(
       if (event.type === 'session.updated') {
         if (!worker.ready) {
           worker.ready = true;
+          worker.appliedInstructions = config.instructions;
           worker.resolveReady();
           clearTimeout(worker.timeout);
           status(worker, 'listening', snapshot.seq);
@@ -355,20 +400,21 @@ export function connectClassroomVoiceClient(
             if (currentInput.stopped) commitWorker(worker, currentInput);
           }
           const latest = snapshot.students.find((student) => student.id === worker.id);
-          if (latest.instructions !== config.instructions)
+          if (latest?.instructions && latest.instructions !== config.instructions)
             configure(worker, { instructions: latest.instructions, seq: snapshot.seq });
           if (snapshot.participation === 'proactive' && currentInput?.pendingDraft && !draining)
             enqueueObservation(worker, currentInput, currentInput.pendingDraft.revision);
           checkReady();
-        } else if (worker.configuring) {
-          const config = worker.configuring;
-          worker.configuring = undefined;
+        } else if (worker.configQueue?.length) {
+          const config = worker.configQueue.shift();
+          worker.appliedInstructions = config.instructions;
           if (config.seq !== undefined) status(worker, worker.phase, config.seq);
           if (config.request && worker.request === config.request) {
             config.request.configured = true;
+            if (config.request.metrics) config.request.metrics.configuredAt = Date.now();
             generate(worker);
           }
-          if (worker.nextConfig) {
+          if (worker.configQueue.length === 0 && worker.nextConfig) {
             const next = worker.nextConfig;
             worker.nextConfig = undefined;
             configure(worker, next);
@@ -386,8 +432,13 @@ export function connectClassroomVoiceClient(
       if (event.type === 'conversation.item.created' && worker.request?.textInput) {
         // This endpoint assigns its own item IDs, even when the client supplied one.
         // A revoked request replaces its worker, so only this pending text can match.
-        if (worker.request.textSent && event.item?.role === 'user' &&
-          event.item.content?.some(part => part.type === 'input_text' && part.text === worker.request.text)) {
+        if (
+          worker.request.textSent &&
+          event.item?.role === 'user' &&
+          event.item.content?.some(
+            (part) => part.type === 'input_text' && part.text === worker.request.text,
+          )
+        ) {
           worker.request.textCommitted = true;
           generate(worker);
         }
@@ -414,6 +465,7 @@ export function connectClassroomVoiceClient(
           authorized: false,
           checking: false,
           inputId: request.inputId,
+          ...(request.metrics ? { metrics: request.metrics } : {}),
         };
         if (
           typeof active.providerId !== 'string' ||
@@ -459,6 +511,8 @@ export function connectClassroomVoiceClient(
           if (typeof event.delta !== 'string') return;
           const bytes = Buffer.from(event.delta, 'base64').length;
           if (!bytes || bytes % 2) return;
+          if (!active.bytes && active.metrics && !active.metrics.firstAudioAt)
+            active.metrics.firstAudioAt = Date.now();
           active.bytes += bytes;
           packet = { type: 'audio', ...identity(active), data: event.delta };
         } else {
@@ -515,6 +569,7 @@ export function connectClassroomVoiceClient(
         return;
       }
       active.authorized = true;
+      logTurnLatency(active);
       status(worker, 'speaking');
       send(client, { type: 'response', ...identity(active) });
       for (const packet of active.queued)
@@ -561,8 +616,24 @@ export function connectClassroomVoiceClient(
       roster();
     }
   }
-  async function synchronize() {
+  function mergeSnapshot(next) {
+    if (!snapshot) {
+      snapshot = next;
+      return;
+    }
+    const prevById = new Map((snapshot.students ?? []).map((s) => [s.id, s]));
+    snapshot = {
+      ...next,
+      students: (next.students ?? []).map((student) =>
+        student.instructions !== undefined
+          ? student
+          : { ...student, instructions: prevById.get(student.id)?.instructions },
+      ),
+    };
+  }
+  async function synchronize(options = {}) {
     if (syncTask) return syncTask;
+    const skipWorkerConfigure = options.skipWorkerConfigure === true;
     syncTask = (async () => {
       const next = await api('room-sync');
       if (draining) return;
@@ -576,28 +647,38 @@ export function connectClassroomVoiceClient(
         (next.floorEpoch !== snapshot.floorEpoch || next.contentVersion !== snapshot.contentVersion)
       ) {
         if (currentOutput && next.outputId !== currentOutput.id) cut();
-        if (next.contentVersion !== snapshot.contentVersion) {
+        if (!skipWorkerConfigure && next.contentVersion !== snapshot.contentVersion) {
           for (const config of next.students) {
             const worker = workers.get(config.id);
             if (worker?.request && worker.request.output.id !== next.outputId) {
               worker.request = undefined;
               openWorker(config);
-            } else if (worker?.ready && !worker.request && !worker.output)
+            } else if (
+              worker?.ready &&
+              !worker.request &&
+              !worker.output &&
+              config.instructions &&
+              config.instructions !== worker.appliedInstructions
+            )
               configure(worker, { instructions: config.instructions, seq: next.seq });
           }
         }
       }
-      for (const config of next.students) {
-        const worker = workers.get(config.id);
-        if (
-          snapshot?.studentRevisions?.[config.id] !== next.studentRevisions?.[config.id] &&
-          worker?.ready &&
-          !worker.request &&
-          !worker.output
-        )
-          configure(worker, { instructions: config.instructions, seq: next.seq });
+      if (!skipWorkerConfigure) {
+        for (const config of next.students) {
+          const worker = workers.get(config.id);
+          if (
+            snapshot?.studentRevisions?.[config.id] !== next.studentRevisions?.[config.id] &&
+            worker?.ready &&
+            !worker.request &&
+            !worker.output &&
+            config.instructions &&
+            config.instructions !== worker.appliedInstructions
+          )
+            configure(worker, { instructions: config.instructions, seq: next.seq });
+        }
       }
-      snapshot = next;
+      mergeSnapshot(next);
       send(client, { type: 'hands', students: next.hands ?? [] });
       publishQuestionHands(next);
     })().finally(() => {
@@ -756,6 +837,7 @@ export function connectClassroomVoiceClient(
             clearTimeout(floorTimer);
             floorTimer = setTimeout(
               () => {
+                floorTimer = undefined;
                 if (
                   !draining &&
                   currentInput === next.input &&
@@ -763,9 +845,7 @@ export function connectClassroomVoiceClient(
                 )
                   void plan(next.input, true);
               },
-              next.input.stopped
-                ? Math.max(150, 900 - (Date.now() - (next.input.stoppedAt ?? 0)))
-                : 150,
+              next.input.stopped ? floorDelayMs(next.input) : 150,
             );
           }
         } catch (error) {
@@ -801,7 +881,7 @@ export function connectClassroomVoiceClient(
       job.running = false;
     }
   }
-  function startNativeOmni(worker, proposal, input) {
+  function startNativeOmni(worker, proposal, input, metrics) {
     if (proposal.output.overlap)
       for (const child of workers.values()) commitWorker(child, input, true);
     const request = {
@@ -811,6 +891,7 @@ export function connectClassroomVoiceClient(
       ...(input.textInput ? { text: input.confirmed } : {}),
       configured: false,
       commitSerial: worker.segmentSerial ?? 0,
+      ...(metrics ? { metrics } : {}),
     };
     worker.request = request;
     snapshot.calledStudentId = null;
@@ -820,6 +901,57 @@ export function connectClassroomVoiceClient(
     worker.requestTimeout = setTimeout(() => {
       if (worker.request === request && !draining) workerFailed(worker, '生成未开始');
     }, 20000);
+  }
+  function launchProposal(proposal, input, metrics) {
+    const worker = workers.get(proposal.output.studentId);
+    if (!worker?.ready || worker.failed) {
+      void api('room-finish-output', {
+        responseId: proposal.output.id,
+        epoch: proposal.output.epoch,
+      }).catch(() => {});
+      send(client, {
+        type: 'notice',
+        message: '该学生语音连接尚未就绪，请稍后重试。',
+      });
+      send(client, { type: 'ready' });
+      return false;
+    }
+    // room-plan / room-select already recorded phase='thinking' on the server; update UI immediately
+    // without firing a competing room-status PG write lock right before generation starts.
+    worker.phase = 'thinking';
+    roster();
+    if (streamResponse && supportsSentences) {
+      const active = {
+        ...proposal.output,
+        text: '',
+        bytes: 0,
+        queued: [],
+        queuedBytes: 0,
+        cut: false,
+        done: false,
+        authorized: false,
+        checking: false,
+        inputId: input.id,
+        sentenceMode: true,
+        sentences: new Map(),
+        heardMs: 0,
+        controller: new AbortController(),
+        ...(metrics ? { metrics } : {}),
+      };
+      if (currentOutput || outputs.size >= 16) throw new Error('旧回答尚未结束。');
+      active.expiresAt = Date.now() + 120000;
+      currentOutput = active;
+      outputs.set(active.id, active);
+      worker.output = active;
+      active.timeout = setTimeout(() => cut(active), 120000);
+      snapshot.calledStudentId = null;
+      snapshot.floorEpoch = active.epoch;
+      snapshot.outputId = active.id;
+      void speakSentences(active, worker, proposal, input);
+      return true;
+    }
+    startNativeOmni(worker, proposal, input, metrics);
+    return true;
   }
   async function plan(input, streaming = false) {
     if (displayPending) return;
@@ -831,6 +963,8 @@ export function connectClassroomVoiceClient(
     plannedInput = planKey;
     const controller = new AbortController();
     planController = controller;
+    const startedAt = input.stoppedAt || Date.now();
+    const trigger = input.textInput ? 'text' : streaming ? 'proactive' : 'call_on';
     try {
       await writes;
       await controls;
@@ -864,50 +998,11 @@ export function connectClassroomVoiceClient(
         send(client, { type: 'ready' });
         return;
       }
-      const worker = workers.get(proposal.output.studentId);
-      if (!worker?.ready || worker.failed) {
-        void api('room-finish-output', {
-          responseId: proposal.output.id,
-          epoch: proposal.output.epoch,
-        }).catch(() => {});
-        send(client, {
-          type: 'notice',
-          message: '该学生语音连接尚未就绪，请稍后重试。',
-        });
-        send(client, { type: 'ready' });
-        return;
-      }
-      status(worker, 'thinking');
-      if (streamResponse && supportsSentences) {
-        const active = {
-          ...proposal.output,
-          text: '',
-          bytes: 0,
-          queued: [],
-          queuedBytes: 0,
-          cut: false,
-          done: false,
-          authorized: false,
-          checking: false,
-          inputId: input.id,
-          sentenceMode: true,
-          sentences: new Map(),
-          heardMs: 0,
-          controller: new AbortController(),
-        };
-        if (currentOutput || outputs.size >= 16) throw new Error('旧回答尚未结束。');
-        active.expiresAt = Date.now() + 120000;
-        currentOutput = active;
-        outputs.set(active.id, active);
-        worker.output = active;
-        active.timeout = setTimeout(() => cut(active), 120000);
-        snapshot.calledStudentId = null;
-        snapshot.floorEpoch = active.epoch;
-        snapshot.outputId = active.id;
-        void speakSentences(active, worker, proposal, input);
-        return;
-      }
-      startNativeOmni(worker, proposal, input);
+      launchProposal(proposal, input, {
+        trigger,
+        startedAt,
+        plannedAt: Date.now(),
+      });
     } catch (error) {
       if (!controller.signal.aborted && !draining) {
         console.warn(
@@ -1264,14 +1359,27 @@ export function connectClassroomVoiceClient(
           startedAt: input.startedAt,
           endedAt: input.endedAt ?? iso(),
         })
-          .then(async () => {
+          .then(async (saved) => {
             if (draining || currentInput !== input) return;
-            await synchronize();
-            if (!draining) {
+            await synchronize({ skipWorkerConfigure: true });
+            if (!draining && currentInput === input) {
               if (snapshot.participation === 'proactive' && !snapshot.calledStudentId) {
+                const draftStillValid =
+                  saved?.draftMatched === true &&
+                  input.stopped &&
+                  input.flushedDraftRevision !== undefined &&
+                  input.flushedDraftRevision === input.revision;
                 input.confirmed = text;
                 input.tentative = '';
-                publishPreview(input, true);
+                if (!draftStillValid) {
+                  publishPreview(input, true);
+                } else if (!floorTimer && !currentOutput && (snapshot.hands?.length ?? 0) > 0) {
+                  floorTimer = setTimeout(() => {
+                    floorTimer = undefined;
+                    if (!draining && currentInput === input && input.stopped)
+                      void plan(input, true);
+                  }, floorDelayMs(input));
+                }
               } else void plan(input);
             }
           })
@@ -1710,7 +1818,8 @@ export function connectClassroomVoiceClient(
         queuedCallOnStudentId === message.studentId ||
         (!queuedCallOnStudentId && pendingCallOn?.studentId === message.studentId) ||
         (snapshot.selectedStudentId === message.studentId &&
-          (selected.request || (selected.output && !selected.output.cut && !selected.output.recorded)));
+          (selected.request ||
+            (selected.output && !selected.output.cut && !selected.output.recorded)));
       if (alreadyTargeted) {
         send(client, { type: 'selected', studentId: message.studentId });
         send(client, { type: 'notice', message: '这位学生正在回答，请稍候；无需重复点名。' });
@@ -1724,13 +1833,22 @@ export function connectClassroomVoiceClient(
       const runCallOn = (studentId) => {
         const target = workers.get(studentId);
         if (!target || draining) return;
+        const callStartedAt = Date.now();
         revoke();
         if (target.failed)
           openWorker(snapshot.students.find((student) => student.id === studentId));
         pendingCallOn = { studentId, stage: 'selecting' };
-        void control('room-select', { studentId, commandId: randomUUID() })
+        const canInlinePlan =
+          Boolean(currentInput?.final && currentInput.stopped) && target.ready && !target.failed;
+        const inlineInput = canInlinePlan ? currentInput : undefined;
+        void control('room-select', {
+          studentId,
+          commandId: randomUUID(),
+          compact: true,
+          ...(inlineInput ? { planInputId: inlineInput.id, planResponseId: randomUUID() } : {}),
+        })
           .then(async (next) => {
-            snapshot = next;
+            mergeSnapshot(next);
             if (queuedCallOnStudentId && !draining) {
               const nextStudentId = queuedCallOnStudentId;
               queuedCallOnStudentId = undefined;
@@ -1742,7 +1860,19 @@ export function connectClassroomVoiceClient(
             }
             send(client, { type: 'selected', studentId });
             send(client, { type: 'saved' });
-            if (currentInput?.final && currentInput.stopped) {
+            if (next.plan?.output && inlineInput && currentInput === inlineInput && !draining) {
+              pendingCallOn = undefined;
+              try {
+                launchProposal(next.plan, inlineInput, {
+                  trigger: 'call_on',
+                  startedAt: callStartedAt,
+                  plannedAt: Date.now(),
+                });
+              } catch {
+                send(client, { type: 'notice', message: '本次点名未成功，请重试。' });
+                send(client, { type: 'ready' });
+              }
+            } else if (currentInput?.final && currentInput.stopped) {
               pendingCallOn = { studentId, stage: 'planning' };
               void plan(currentInput);
             } else {

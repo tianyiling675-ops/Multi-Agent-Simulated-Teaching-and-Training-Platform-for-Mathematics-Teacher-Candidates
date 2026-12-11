@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  isLocalOmniCircuitOpen,
+  resetLocalOmniCircuitBreaker,
   resolveLocalOmniConfig,
   streamLocalOmniSentences,
 } from '@/lib/teacher-training/local-omni-client';
+
+beforeEach(() => {
+  resetLocalOmniCircuitBreaker();
+});
 
 function ndjsonResponse(chunks: string[], status = 200) {
   const encoder = new TextEncoder();
@@ -57,6 +63,7 @@ describe('resolveLocalOmniConfig', () => {
       voice: 'Ethan',
       maxNewTokens: 64,
       timeoutMs: 15000,
+      cooldownMs: 20000,
       fallback: false,
       fallbackMode: 'none',
     });
@@ -193,5 +200,41 @@ describe('streamLocalOmniSentences', () => {
         void _;
       }
     }).rejects.toThrow('GPU 显存不足');
+  });
+
+  it('opens a short circuit breaker after 404/network unavailability and recovers after cooldown', async () => {
+    const config = resolveLocalOmniConfig({
+      TEACHER_LOCAL_OMNI_URL: 'https://offline-gpu.example.com/v1/student-speech',
+      TEACHER_LOCAL_OMNI_TOKEN: 'test-secret-token',
+      TEACHER_LOCAL_OMNI_COOLDOWN_MS: '5000',
+    })!;
+    const offlineFetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+
+    await expect(async () => {
+      for await (const _ of streamLocalOmniSentences(
+        config,
+        { system: 's', purpose: 'p' },
+        new AbortController().signal,
+        offlineFetch as unknown as typeof fetch,
+      )) {
+        void _;
+      }
+    }).rejects.toThrow('404');
+
+    expect(offlineFetch).toHaveBeenCalledTimes(1);
+    expect(isLocalOmniCircuitOpen(config.url)).toBe(true);
+
+    // Subsequent call within cooldown fails fast without hitting fetch again
+    await expect(async () => {
+      for await (const _ of streamLocalOmniSentences(
+        config,
+        { system: 's', purpose: 'p' },
+        new AbortController().signal,
+        offlineFetch as unknown as typeof fetch,
+      )) {
+        void _;
+      }
+    }).rejects.toThrow('冷却期内');
+    expect(offlineFetch).toHaveBeenCalledTimes(1);
   });
 });

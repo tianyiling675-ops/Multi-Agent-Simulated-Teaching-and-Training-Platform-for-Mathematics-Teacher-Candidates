@@ -16,7 +16,12 @@ export interface VoiceStatus {
   students?: Record<string, 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error'>;
 }
 
-type VoiceTicket = { url: string; ticket: string };
+export type VoiceTicket = {
+  url: string;
+  ticket: string;
+  transport?: 'ws' | 'livekit';
+  livekit?: { url: string; token: string; roomName: string };
+};
 export type VoiceCloseResult = 'saved' | 'unconfirmed' | 'not_started';
 type GatewayMessage = {
   type: string;
@@ -54,6 +59,7 @@ export function openTeacherVoice(
   let microphone: AudioWorkletNode | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
   let socket: WebSocket | undefined;
+  let livekitDelegate: import('./voice-livekit-client').LiveKitVoiceHandle | undefined;
   let ready = false;
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -71,7 +77,9 @@ export function openTeacherVoice(
   let displayReadyWanted = false;
   let retainedDisplayOutput: string | undefined;
   let deferredCallStudent: string | undefined;
-  let pendingCall: { studentId: string; sentAt: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  let pendingCall:
+    | { studentId: string; sentAt: number; timer: ReturnType<typeof setTimeout> }
+    | undefined;
   const clearPendingCall = (clearUi = true) => {
     if (pendingCall) {
       clearTimeout(pendingCall.timer);
@@ -126,6 +134,7 @@ export function openTeacherVoice(
   );
 
   function stop(error?: string) {
+    if (livekitDelegate) return livekitDelegate.stop(error);
     if (closing) return closing;
     closed = true;
     clearPendingCall(false);
@@ -392,7 +401,12 @@ export function openTeacherVoice(
 
   const microphoneRequest = navigator.mediaDevices
     .getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
     })
     .then((media) => {
       if (abort.signal.aborted) media.getTracks().forEach((track) => track.stop());
@@ -406,8 +420,32 @@ export function openTeacherVoice(
     });
 
   const setup = async () => {
-    const [media] = await Promise.all([
-      microphoneRequest,
+    const [media, grant] = await Promise.all([microphoneRequest, authorize(abort.signal)]);
+    abort.signal.throwIfAborted();
+    if (grant.transport === 'livekit' && grant.livekit) {
+      void inputContext.close().catch(() => {});
+      void context.close().catch(() => {});
+      const { attachLiveKitTeacherVoice } = await import('./voice-livekit-client');
+      abort.signal.throwIfAborted();
+      livekitDelegate = attachLiveKitTeacherVoice(
+        {
+          url: grant.livekit.url,
+          token: grant.livekit.token,
+          roomName: grant.livekit.roomName,
+          ticket: grant.ticket,
+        },
+        media,
+        callbacks,
+        {
+          microphoneMuted,
+          displayPending,
+          displaySequence,
+          displayReadyWanted,
+        },
+      );
+      return;
+    }
+    await Promise.all([
       context.resume(),
       inputContext.resume(),
       inputContext.audioWorklet.addModule('/teacher-voice-microphone.js'),
@@ -422,8 +460,6 @@ export function openTeacherVoice(
         { once: true },
       );
     }
-    const grant = await authorize(abort.signal);
-    abort.signal.throwIfAborted();
     const connection = new WebSocket(grant.url);
     socket = connection;
     connection.addEventListener('open', () => {
@@ -481,6 +517,10 @@ export function openTeacherVoice(
   return {
     stop,
     setMicrophoneMuted(muted: boolean) {
+      if (livekitDelegate) {
+        livekitDelegate.setMicrophoneMuted(muted);
+        return;
+      }
       if (closed) return;
       microphoneMuted = muted;
       stream?.getAudioTracks().forEach((track) => {
@@ -494,6 +534,7 @@ export function openTeacherVoice(
       id = crypto.randomUUID(),
       intentSource?: 'teacher' | 'default',
     ) {
+      if (livekitDelegate) return livekitDelegate.submitText(text, intent, id, intentSource);
       if (closed || !ready || socket?.readyState !== WebSocket.OPEN)
         return Promise.reject(new Error('语音正在连接，请稍后发送补充文字。'));
       return new Promise<void>((resolve, reject) => {
@@ -510,6 +551,10 @@ export function openTeacherVoice(
       });
     },
     callStudent(studentId: string) {
+      if (livekitDelegate) {
+        livekitDelegate.callStudent(studentId);
+        return;
+      }
       if (closed) return;
       if (displayPending) {
         deferredCallStudent = studentId;
@@ -536,9 +581,17 @@ export function openTeacherVoice(
       send({ type: 'call-on', studentId });
     },
     refresh() {
+      if (livekitDelegate) {
+        livekitDelegate.refresh();
+        return;
+      }
       if (!closed && ready) send({ type: 'context' });
     },
     setDisplayPending(pending: boolean, keepSpeaking = false) {
+      if (livekitDelegate) {
+        livekitDelegate.setDisplayPending(pending, keepSpeaking);
+        return;
+      }
       if (closed) return;
       displayReadyWanted = !pending;
       if (pending) {
@@ -558,9 +611,17 @@ export function openTeacherVoice(
         });
     },
     retryStudent(studentId: string) {
+      if (livekitDelegate) {
+        livekitDelegate.retryStudent(studentId);
+        return;
+      }
       if (!closed) send({ type: 'retry-student', studentId });
     },
     interrupt() {
+      if (livekitDelegate) {
+        livekitDelegate.interrupt();
+        return;
+      }
       if (closed) return;
       clearPendingCall(true);
       floorRevoked = true;

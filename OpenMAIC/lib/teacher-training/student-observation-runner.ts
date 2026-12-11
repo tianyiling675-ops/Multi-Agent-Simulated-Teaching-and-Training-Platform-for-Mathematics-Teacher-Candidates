@@ -77,8 +77,8 @@ export function startStudentObservationRunner(
       if (abort.signal.aborted) return;
       const store = await (options.store ?? getTrainingStore)();
       const queued = [
-        ...((await store.listTaskWork?.(Date.now())) ?? []),
         ...((await store.listAssistantWork?.(Date.now())) ?? []),
+        ...((await store.listTaskWork?.(Date.now())) ?? []),
         ...(await store.listStudentWork(Date.now())),
       ];
       const work = [
@@ -110,18 +110,19 @@ export function startStudentObservationRunner(
         options.generator || options.taskGenerator || options.assistantGenerator,
       );
       // Bound total concurrency, including when the classroom has eight students.
+      // Prioritize low-latency live assistant hints before heavier task/student batches.
       for (const item of work.slice(0, 2)) {
         if (abort.signal.aborted) break;
-        if (!customScoped || options.taskGenerator)
-          await new ClassroomTaskService(store, item.ownerId).processOne(
-            item.sessionId,
-            recognize,
-            abort.signal,
-          );
         if (!customScoped || options.assistantGenerator)
           await new AssistantCoachService(store, item.ownerId).processOne(
             item.sessionId,
             coach,
+            abort.signal,
+          );
+        if (!customScoped || options.taskGenerator)
+          await new ClassroomTaskService(store, item.ownerId).processOne(
+            item.sessionId,
+            recognize,
             abort.signal,
           );
         if (!customScoped || options.generator)

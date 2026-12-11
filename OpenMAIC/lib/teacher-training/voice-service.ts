@@ -6,6 +6,12 @@ import { studentVisibleContext } from './student-context';
 import type { TrainingStore } from './store';
 import { recordTransport } from './student-runtime';
 import { classroomVoiceBridge, classroomVoiceTicket } from './classroom-voice-service';
+import {
+  mintLiveKitRoomTokens,
+  requestGatewayLiveKitJoin,
+  resolveLiveKitVoiceConfig,
+  trainingVoiceTransport,
+} from './voice-livekit-server';
 
 const triggerSchema = z.object({ triggerId: requestKey }).strict();
 const ticketSchema = triggerSchema.extend({
@@ -62,8 +68,12 @@ function secret() {
 }
 
 export function trainingVoiceUrl() {
+  if (!secret()) return;
+  if (trainingVoiceTransport() === 'livekit') {
+    return resolveLiveKitVoiceConfig()?.publicUrl;
+  }
   const configured = process.env.TEACHER_VOICE_WS_URL?.trim();
-  if (!secret() || !configured) return;
+  if (!configured) return;
   try {
     const url = new URL(configured);
     if (
@@ -120,8 +130,38 @@ export class VoiceService {
   ) {}
 
   async classroomTicket(sessionId: string, input: unknown, origin: string) {
-    const url = trainingVoiceUrl();
     const key = secret();
+    if (trainingVoiceTransport() === 'livekit') {
+      const lk = resolveLiveKitVoiceConfig();
+      if (!lk || !key)
+        throw new TrainingError('VOICE_NOT_CONFIGURED', 'LiveKit 实时语音服务尚未配置。', 503);
+      const base = await classroomVoiceTicket(
+        this.store,
+        this.owner,
+        sessionId,
+        input,
+        origin,
+        lk.publicUrl,
+        key,
+      );
+      const payloadPart = base.ticket.split('.')[0];
+      const { roomId } = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as {
+        roomId: string;
+      };
+      const { roomName, teacherToken, agentToken } = await mintLiveKitRoomTokens(lk, roomId);
+      try {
+        await requestGatewayLiveKitJoin(lk, key, { roomName, agentToken, origin });
+      } catch (error) {
+        await this.classroomRelease(sessionId, { roomId }).catch(() => {});
+        throw error;
+      }
+      return {
+        ...base,
+        transport: 'livekit' as const,
+        livekit: { url: lk.publicUrl, token: teacherToken, roomName },
+      };
+    }
+    const url = trainingVoiceUrl();
     if (!url || !key)
       throw new TrainingError('VOICE_NOT_CONFIGURED', '实时语音服务尚未配置。', 503);
     return classroomVoiceTicket(this.store, this.owner, sessionId, input, origin, url, key);

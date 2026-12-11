@@ -6,6 +6,7 @@ export interface LocalOmniConfig {
   voice: string;
   maxNewTokens: number;
   timeoutMs: number;
+  cooldownMs: number;
   fallback: boolean;
   fallbackMode: LocalOmniFallbackMode;
 }
@@ -20,6 +21,38 @@ export interface LocalOmniSentencePacket {
 
 const MAX_BUFFER_CHARS = 3_000_000;
 const MAX_PCM_BYTES = 1_440_000; // 30s at 24kHz mono PCM16 (gateway hard limit)
+
+/** Per-URL short cooldown after connectivity/availability failures so an offline GPU skips repeated detours while recovering automatically once started. */
+const circuitOpenUntil = new Map<string, number>();
+
+export function isLocalOmniCircuitOpen(url: string, now = Date.now()): boolean {
+  const until = circuitOpenUntil.get(url);
+  if (!until) return false;
+  if (until <= now) {
+    circuitOpenUntil.delete(url);
+    return false;
+  }
+  return true;
+}
+
+export function markLocalOmniUnavailable(url: string, cooldownMs: number, now = Date.now()) {
+  if (cooldownMs > 0) circuitOpenUntil.set(url, now + cooldownMs);
+}
+
+export function markLocalOmniAvailable(url: string) {
+  circuitOpenUntil.delete(url);
+}
+
+export function resetLocalOmniCircuitBreaker() {
+  circuitOpenUntil.clear();
+}
+
+export class LocalOmniUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LocalOmniUnavailableError';
+  }
+}
 
 function isLoopbackHost(hostname: string) {
   return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
@@ -67,6 +100,7 @@ export function resolveLocalOmniConfig(
     voice: env.TEACHER_LOCAL_OMNI_VOICE?.trim() || 'Chelsie',
     maxNewTokens: clampInt(env.TEACHER_LOCAL_OMNI_MAX_TOKENS, 76, 16, 160),
     timeoutMs: clampInt(env.TEACHER_LOCAL_OMNI_TIMEOUT_MS, 25_000, 3_000, 90_000),
+    cooldownMs: clampInt(env.TEACHER_LOCAL_OMNI_COOLDOWN_MS, 20_000, 0, 120_000),
     fallback,
     fallbackMode,
   };
@@ -78,28 +112,45 @@ export async function* streamLocalOmniSentences(
   signal: AbortSignal,
   fetchImpl: typeof fetch = fetch,
 ): AsyncGenerator<LocalOmniSentencePacket> {
+  if (config.fallback && isLocalOmniCircuitOpen(config.url)) {
+    throw new LocalOmniUnavailableError('自建微调语音服务冷却期内，快速回退至云端语音。');
+  }
   const combinedSignal = AbortSignal.any([signal, AbortSignal.timeout(config.timeoutMs)]);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
   };
   if (config.token) headers.Authorization = `Bearer ${config.token}`;
 
-  const response = await fetchImpl(config.url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      system: payload.system,
-      purpose: payload.purpose,
-      voice: config.voice,
-      maxNewTokens: config.maxNewTokens,
-    }),
-    signal: combinedSignal,
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(config.url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        system: payload.system,
+        purpose: payload.purpose,
+        voice: config.voice,
+        maxNewTokens: config.maxNewTokens,
+      }),
+      signal: combinedSignal,
+    });
+  } catch (error) {
+    if (!signal.aborted && config.fallback) {
+      markLocalOmniUnavailable(config.url, config.cooldownMs);
+    }
+    throw error;
+  }
 
   if (!response.ok || !response.body) {
     const detail = await response.text().catch(() => response.statusText);
-    throw new Error(`自建微调语音服务暂不可用 (${response.status}): ${detail.slice(0, 120)}`);
+    if (config.fallback && (response.status === 404 || response.status >= 500)) {
+      markLocalOmniUnavailable(config.url, config.cooldownMs);
+    }
+    throw new LocalOmniUnavailableError(
+      `自建微调语音服务暂不可用 (${response.status}): ${detail.slice(0, 120)}`,
+    );
   }
+  markLocalOmniAvailable(config.url);
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

@@ -12,7 +12,11 @@ import { speechSentences, prefetchSentences } from './sentence-pipeline';
 import { speechWavToPCM } from './speech-pcm';
 import type { TrainingStore } from './store';
 import { ClassroomService } from './classroom-service';
-import { resolveLocalOmniConfig, streamLocalOmniSentences } from './local-omni-client';
+import {
+  isLocalOmniCircuitOpen,
+  resolveLocalOmniConfig,
+  streamLocalOmniSentences,
+} from './local-omni-client';
 import { studentGenerator, trainingModel } from './model';
 import { reactionSchema } from './classroom-contracts';
 import { parseJsonResponse } from '@openmaic/generation';
@@ -91,8 +95,16 @@ export async function classroomSentenceResponse(
   key: string,
   input: unknown,
 ) {
-  const context = await authorizeClassroomSentence(store, key, input, true);
   const localOmni = resolveLocalOmniConfig();
+  // Fast-path when the self-hosted GPU is known offline during its short cooldown window:
+  // verify floor lease read-only (no PG FOR UPDATE write lock or material load) and fall back to cloud Omni immediately.
+  if (localOmni && localOmni.fallbackMode === 'omni' && isLocalOmniCircuitOpen(localOmni.url)) {
+    await authorizeClassroomSentence(store, key, input, false);
+    return sentenceNDJSON(request, {}, async (send) => {
+      await send({ type: 'fallback', target: 'omni' });
+    });
+  }
+  const context = await authorizeClassroomSentence(store, key, input, true);
   const cloudDisabled = isServerTTSProviderDisabled('qwen-tts');
   const apiKey = cloudDisabled ? undefined : resolveTTSApiKey('qwen-tts');
   if (!localOmni) {

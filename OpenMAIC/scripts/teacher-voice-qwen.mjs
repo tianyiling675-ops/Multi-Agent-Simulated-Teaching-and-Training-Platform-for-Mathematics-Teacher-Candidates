@@ -7,7 +7,7 @@ export const qwenVoiceAdapter = {
     // Requires a real endpoint probe before application-controlled generation.
     autonomousSpeechVerified: false,
   },
-  configure(instructions, voice, mode = 'semantic_vad') {
+  configure(instructions, voice, mode = 'semantic_vad', silenceDurationMs = 500) {
     return {
       type: 'session.update',
       session: {
@@ -19,7 +19,9 @@ export const qwenVoiceAdapter = {
         },
         input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
         turn_detection:
-          mode === 'manual' ? null : { type: 'semantic_vad', silence_duration_ms: 650 },
+          mode === 'manual'
+            ? null
+            : { type: 'semantic_vad', silence_duration_ms: silenceDurationMs },
       },
     };
   },

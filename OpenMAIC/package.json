@@ -71,6 +71,7 @@
     "@joplin/turndown-plugin-gfm": "^1.0.67",
     "@langchain/core": "^1.1.16",
     "@langchain/langgraph": "^1.1.1",
+    "@livekit/rtc-node": "1.2.4",
     "@mediapipe/tasks-vision": "0.10.32",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "@mozilla/readability": "^0.6.0",
@@ -113,6 +114,7 @@
     "jszip": "^3.10.1",
     "katex": "^0.16.33",
     "linkedom": "^0.18.13",
+    "livekit-client": "2.26.3",
     "lodash": "4.18.1",
     "lucide-react": "^0.562.0",
     "mathml2omml": "workspace:*",
@@ -148,6 +150,7 @@
     "react-colorful": "^5.7.0",
     "react-dom": "19.2.3",
     "react-i18next": "^17.0.1",
+    "remark-cjk-friendly": "^2.3.1",
     "sanitize-html": "2.17.0",
     "shadcn": "^3.6.3",
     "sharp": "0.35.4",
@@ -168,8 +171,7 @@
     "use-stick-to-bottom": "^1.1.1",
     "ws": "8.21.3",
     "zod": "^4.3.5",
-    "zustand": "^5.0.10",
-    "remark-cjk-friendly": "^2.3.1"
+    "zustand": "^5.0.10"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.16",
