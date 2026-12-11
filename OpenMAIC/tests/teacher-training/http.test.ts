@@ -160,4 +160,88 @@ describe('training HTTP boundary', () => {
     expect((await send('sessions/invalid/analyses', {})).status).toBe(404);
     expect((await send('projects', { title: 'a'.repeat(600_100) })).status).toBe(413);
   });
+
+  it('exposes GET and POST /sessions/:id/tasks within the owner boundary', async () => {
+    const boot = await send('capabilities');
+    const cookie = boot.headers.get('set-cookie')!.split(';')[0];
+    expect((await send('sessions/missing/tasks', undefined, cookie)).status).toBe(404);
+    const project = (
+      await (
+        await send(
+          'projects',
+          { title: '任务接口', grade: '初二', scope: '测试', clientRequestId: randomUUID() },
+          cookie,
+        )
+      ).json()
+    ).data;
+    await handleTrainingRequest(
+      new Request(url + `drafts/${project.id}`, {
+        method: 'PATCH',
+        headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          expectedRevision: 0,
+          content: {
+            objectives: '',
+            priorKnowledge: '',
+            keyPoints: '',
+            process: '讲解一次函数',
+            exercises: '',
+            notes: '',
+            segments: [],
+            sources: [],
+          },
+        }),
+      }),
+      ['drafts', project.id],
+      async () => store,
+    );
+    const material = (
+      await (await send(`drafts/${project.id}/confirm`, { expectedRevision: 1 }, cookie)).json()
+    ).data;
+    const cls = (
+      await (
+        await send(
+          'class-configs',
+          {
+            projectId: project.id,
+            template: 'mixed',
+            clientRequestId: randomUUID(),
+            students: [
+              {
+                id: 'lin',
+                name: '小林',
+                priorKnowledge: '',
+                expression: 'responsive',
+                misconceptions: [],
+              },
+            ],
+          },
+          cookie,
+        )
+      ).json()
+    ).data;
+    const session = (
+      await (
+        await send(
+          'sessions',
+          {
+            projectId: project.id,
+            materialVersionId: material.id,
+            classConfigVersionId: cls.id,
+            inputMode: 'mixed',
+            assistance: 'independent',
+            scope: 'full',
+            plannedMinutes: 5,
+            clientRequestId: randomUUID(),
+          },
+          cookie,
+        )
+      ).json()
+    ).data;
+    const getRes = await send(`sessions/${session.id}/tasks`, undefined, cookie);
+    expect(getRes.status).toBe(200);
+    expect((await getRes.json()).data).toMatchObject({ available: false, feedback: [] });
+    // Another device cannot access this session's tasks.
+    expect((await send(`sessions/${session.id}/tasks`)).status).toBe(404);
+  });
 });

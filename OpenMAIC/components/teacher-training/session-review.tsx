@@ -29,7 +29,6 @@ import {
   buildSTAnalysis,
   buildTaskCrossSummary,
   buildThreeTrackTimeline,
-  type ClassroomTaskReviewSnapshot,
   type StudentRuntimeReviewSnapshot,
 } from '@/lib/teacher-training/review-insights';
 import {
@@ -37,8 +36,13 @@ import {
   formatDuration,
   type EvidenceRow,
 } from '@/lib/teacher-training/review-model';
+import type { ClassroomTaskReviewData } from './classroom-task-review';
 import { ProjectComparisonDialog } from './project-comparison-dialog';
-import { ReviewAnalysisPanels, type ReviewRightTab } from './review-analysis-panels';
+import {
+  ReviewAnalysisPanels,
+  type ReviewRightTab,
+  type TaskLoadStatus,
+} from './review-analysis-panels';
 import { ReviewTimelineChart } from './review-timeline-chart';
 import { useReviewReport } from './use-review-report';
 import styles from './review-dashboard.module.css';
@@ -94,7 +98,9 @@ export function SessionReview({
   }>();
   const [taskState, setTaskState] = useState<{
     sessionId: string;
-    data?: ClassroomTaskReviewSnapshot;
+    status: TaskLoadStatus;
+    data?: ClassroomTaskReviewData;
+    error?: string;
   }>();
   const [studentState, setStudentState] = useState<{
     sessionId: string;
@@ -133,14 +139,24 @@ export function SessionReview({
 
   useEffect(() => {
     const controller = new AbortController();
-    void trainingApi<ClassroomTaskReviewSnapshot>(`sessions/${sessionId}/tasks`, undefined, {
+    void trainingApi<ClassroomTaskReviewData>(`sessions/${sessionId}/tasks`, undefined, {
       signal: controller.signal,
     })
       .then((data) => {
-        if (!controller.signal.aborted) setTaskState({ sessionId, data });
+        if (!controller.signal.aborted) setTaskState({ sessionId, status: 'ready', data });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setTaskState({ sessionId });
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        const status = (cause as { status?: number })?.status;
+        if (status === 404) {
+          setTaskState({ sessionId, status: 'unavailable' });
+        } else {
+          setTaskState({
+            sessionId,
+            status: 'error',
+            error: cause instanceof Error ? cause.message : '课堂任务暂时无法读取，请稍后重试。',
+          });
+        }
       });
     return () => controller.abort();
   }, [sessionId, taskReload]);
@@ -185,7 +201,11 @@ export function SessionReview({
   }, [sessionId]);
 
   const face = faceEvidence?.sessionId === sessionId ? faceEvidence.data : undefined;
-  const taskReview = taskState?.sessionId === sessionId ? taskState.data : undefined;
+  const taskStatus: TaskLoadStatus =
+    taskState?.sessionId === sessionId ? taskState.status : 'loading';
+  const taskReview =
+    taskState?.sessionId === sessionId && taskState.status === 'ready' ? taskState.data : undefined;
+  const taskError = taskState?.sessionId === sessionId ? taskState.error : undefined;
   const studentHistory = studentState?.sessionId === sessionId ? studentState.data : undefined;
   const assistantHints =
     assistantState?.sessionId === sessionId ? (assistantState.data?.hints ?? []) : [];
@@ -654,7 +674,17 @@ export function SessionReview({
           st={st}
           questions={questions}
           taskCross={taskCross}
-          tasksEndpointAvailable={taskReview !== undefined}
+          taskStatus={taskStatus}
+          taskError={taskError}
+          taskView={taskReview}
+          onRetryTasks={() => {
+            setTaskState({ sessionId, status: 'loading' });
+            setTaskReload((prev) => prev + 1);
+          }}
+          onTaskViewUpdated={(next) => {
+            setTaskState({ sessionId, status: 'ready', data: next });
+            void reports.refresh();
+          }}
           reports={reports}
           report={report}
           activeTab={activeTab}
@@ -680,7 +710,6 @@ export function SessionReview({
           onMaterial={() => setMaterialOpen(true)}
           onRehearse={(row) => void rehearse(row.id)}
           onTasksChanged={() => {
-            setTaskReload((prev) => prev + 1);
             void reports.refresh();
           }}
         />

@@ -12,7 +12,8 @@ import { trainingApi } from '@/lib/teacher-training/client';
 import { formatDuration, classroomEventLabels } from '@/lib/teacher-training/review-model';
 import styles from './classroom-task-review.module.css';
 
-type View = Awaited<ReturnType<typeof readClassroomTaskReview>>;
+export type ClassroomTaskReviewData = Awaited<ReturnType<typeof readClassroomTaskReview>>;
+type View = ClassroomTaskReviewData;
 const kinds = {
   unknown: '待确认',
   explanation: '讲解',
@@ -213,24 +214,33 @@ function TaskEditor({
 
 export function ClassroomTaskReview({
   detail,
+  initialView,
   onEvidence,
   onChanged,
+  onViewUpdated,
 }: {
   detail: SessionDetail;
+  initialView?: View;
   onEvidence(id: string): void;
   onChanged(): void;
+  onViewUpdated?(next: View): void;
 }) {
-  const [view, setView] = useState<View>();
+  const [view, setView] = useState<View | undefined>(initialView);
   const [busy, setBusy] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
   const [visible, setVisible] = useState(12);
   const controller = useRef<AbortController | null>(null);
   const pending = useRef(false);
+  const initialProvided = initialView !== undefined;
+  useEffect(() => {
+    if (initialView !== undefined) setView(initialView);
+  }, [initialView]);
   const read = useCallback(
     async (previous?: View) => {
       const signal = controller.current?.signal;
-      if (!signal || signal.aborted || pending.current) return;
+      if (!signal || signal.aborted || pending.current) return undefined;
       pending.current = true;
       setBusy(true);
       setError('');
@@ -241,8 +251,12 @@ export function ClassroomTaskReview({
           undefined,
           { signal },
         );
-        if (!signal.aborted)
-          setView(previous ? { ...next, entries: [...previous.entries, ...next.entries] } : next);
+        if (!signal.aborted) {
+          const merged = previous ? { ...next, entries: [...previous.entries, ...next.entries] } : next;
+          setView(merged);
+          if (!previous) onViewUpdated?.(merged);
+          return merged;
+        }
       } catch (cause) {
         if (!signal.aborted)
           setError(cause instanceof Error ? cause.message : '任务记录暂时无法读取。');
@@ -250,18 +264,59 @@ export function ClassroomTaskReview({
         pending.current = false;
         if (!signal.aborted) setBusy(false);
       }
+      return undefined;
     },
-    [detail.session.id],
+    [detail.session.id, onViewUpdated],
   );
   useEffect(() => {
     const abort = new AbortController();
     controller.current = abort;
-    void read();
+    if (!initialProvided) void read();
     return () => {
       abort.abort();
       pending.current = false;
     };
-  }, [read]);
+  }, [read, initialProvided]);
+  const hasSpeech = detail.events.some(
+    (e) =>
+      (e.type === 'teacher_text' || e.type === 'student_speech') &&
+      Boolean(e.payload.text?.trim()),
+  );
+  const canAnalyze =
+    detail.session.status === 'ended' &&
+    hasSpeech &&
+    Boolean(
+      view &&
+        (!view.available ||
+          view.processedSeq < detail.session.seq ||
+          view.processing === 'failed'),
+    );
+  async function analyze() {
+    if (analyzing || busy) return;
+    setAnalyzing(true);
+    setError('');
+    try {
+      const next = await trainingApi<View>(
+        `sessions/${detail.session.id}/tasks`,
+        {},
+        { method: 'POST', model: true, timeoutMs: 240_000 },
+      );
+      if (controller.current?.signal.aborted) return;
+      setView(next);
+      onViewUpdated?.(next);
+      onChanged();
+    } catch (cause) {
+      if (!controller.current?.signal.aborted) {
+        const message =
+          cause instanceof Error ? cause.message : '课堂任务识别未能完成，请重试。';
+        // Reload so any earlier batches that already committed appear immediately.
+        await read();
+        if (!controller.current?.signal.aborted) setError(message);
+      }
+    } finally {
+      if (!controller.current?.signal.aborted) setAnalyzing(false);
+    }
+  }
   const start = Date.parse(
     detail.events.find((e) => e.type === 'start')?.receivedAt ?? detail.session.createdAt,
   );
@@ -292,11 +347,20 @@ export function ClassroomTaskReview({
           <h3>这节课布置了什么，学生怎样回应</h3>
           <p>按实际记录识别任务。模拟响应、公开回应与教师后续发言分别呈现。</p>
         </div>
-        <button type="button" disabled={busy} onClick={() => void read()}>
+        <button
+          type="button"
+          className={styles.secondaryBtn}
+          disabled={busy || analyzing}
+          onClick={() => void read()}
+        >
           {busy ? '正在读取…' : '刷新任务'}
         </button>
       </header>
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className={styles.errorText} role="alert">
+          {error}
+        </p>
+      )}
       {!view && busy && <p role="status">正在读取课堂任务…</p>}
       {view && (
         <>
@@ -308,21 +372,42 @@ export function ClassroomTaskReview({
           {view.processing !== 'current' && (
             <p className={styles.notice}>
               {view.processing === 'failed'
-                ? '任务识别暂未完成，保留未确认片段。'
+                ? '后台任务识别暂未完成，保留未确认片段；可点击下方按钮补齐识别或手动补记。'
                 : view.processing === 'unavailable'
-                  ? '本轮尚无任务识别记录，可依据实际发言补记。'
-                  : `任务已处理到事件 ${view.processedSeq}，其后片段待确认。`}
+                  ? '本轮尚无自动识别的课堂任务，可点击下方按钮基于发言记录一键识别，或手动补记。'
+                  : `任务已处理到事件 ${view.processedSeq}（共 ${detail.session.seq} 条记录），其后片段待确认。`}
             </p>
           )}
-          {!view.feedback.length && (
+          {view.processing === 'current' && !view.feedback.length && (
             <p className={styles.notice}>
-              尚未识别出有依据的任务。教案计划和展示题目不会自动计作已布置练习。
+              本轮未识别出有明确布置依据的任务（教案计划和展示题目不会自动计作已布置练习），可依据发言手动补记。
             </p>
           )}
           {detail.session.status === 'ended' && editing === null && (
-            <button type="button" onClick={() => setEditing('new')}>
-              依据记录补记任务
-            </button>
+            <div className={styles.actionRow}>
+              {canAnalyze && (
+                <button
+                  type="button"
+                  className={styles.primaryBtn}
+                  disabled={analyzing || busy}
+                  onClick={() => void analyze()}
+                >
+                  {analyzing
+                    ? '正在 AI 识别课堂任务…'
+                    : view.available && view.processedSeq > 0
+                      ? 'AI 补齐未识别片段'
+                      : 'AI 识别本轮课堂任务'}
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={analyzing || busy}
+                onClick={() => setEditing('new')}
+              >
+                依据记录补记任务
+              </button>
+            </div>
           )}
           {editing === 'new' && (
             <TaskEditor

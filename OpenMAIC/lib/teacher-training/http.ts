@@ -115,11 +115,32 @@ export async function handleTrainingRequest(
     const store = await resolveStore();
     const service = new TrainingService(store, ownerId);
     const [resource, id, action] = path;
-    if (resource === 'sessions' && path.length === 3 && action === 'tasks' && method === 'GET') {
-      const { readClassroomTaskReview } = await import('./classroom-task-review');
-      return respond(
-        await readClassroomTaskReview(store, ownerId, id, new URL(request.url).searchParams),
-      );
+    if (resource === 'sessions' && path.length === 3 && action === 'tasks') {
+      if (method === 'GET') {
+        const { readClassroomTaskReview } = await import('./classroom-task-review');
+        return respond(
+          await readClassroomTaskReview(store, ownerId, id, new URL(request.url).searchParams),
+        );
+      }
+      if (method === 'POST') {
+        await readBody(request, 2048);
+        const { ClassroomTaskService } = await import('./classroom-task-service');
+        const { taskRecognizer } = await import('./classroom-task-generator');
+        const { readClassroomTaskReview } = await import('./classroom-task-review');
+        let recognize;
+        try {
+          recognize = await taskRecognizer(request);
+        } catch (error) {
+          if (error instanceof TrainingError) throw error;
+          throw new TrainingError(
+            'TASK_ANALYSIS_FAILED',
+            '模型尚未配置或暂不可用，请检查“模型与设置”后重试。',
+            502,
+          );
+        }
+        await new ClassroomTaskService(store, ownerId).analyzeEnded(id, recognize, request.signal);
+        return respond(await readClassroomTaskReview(store, ownerId, id));
+      }
     }
     if (
       resource === 'sessions' &&

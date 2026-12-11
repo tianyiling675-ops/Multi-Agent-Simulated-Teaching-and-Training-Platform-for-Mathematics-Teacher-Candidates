@@ -100,10 +100,11 @@ export async function trainingApi<T>(
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  const result = await response.json();
+  const result = await response.json().catch(() => ({}));
   if (!response.ok)
     throw Object.assign(new Error(result.message || '请求失败，请保留输入后重试。'), {
       code: result.code,
+      status: response.status,
     });
   return result.data as T;
 }

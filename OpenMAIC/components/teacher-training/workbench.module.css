@@ -14,7 +14,7 @@
     'Microsoft YaHei',
     sans-serif;
   display: grid;
-  grid-template-columns: 228px minmax(0, 1fr);
+  grid-template-columns: 252px minmax(0, 1fr);
 }
 .shell * {
   box-sizing: border-box;
@@ -125,18 +125,18 @@
 }
 .brand {
   display: flex;
-  gap: 10px;
+  gap: 9px;
   align-items: center;
-  padding: 0 4px 10px;
+  padding: 0 2px 10px;
 }
 .brand > svg {
   flex-shrink: 0;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
 }
 .brand strong {
   font:
-    600 14px/1.6 'Noto Serif SC',
+    600 13.5px/1.6 'Noto Serif SC',
     'SimSun',
     serif;
 }
@@ -1317,18 +1317,21 @@
 }
 @media (max-width: 1250px) {
   .shell {
-    grid-template-columns: 205px minmax(0, 1fr);
+    grid-template-columns: 228px minmax(0, 1fr);
+  }
+  .sidebar {
+    padding-inline: 14px;
   }
   .brand {
     padding-inline: 2px;
     gap: 8px;
   }
   .brand > svg {
-    width: 26px;
-    height: 26px;
+    width: 25px;
+    height: 25px;
   }
   .brand strong {
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .main {
     padding: 25px 24px;
@@ -1372,7 +1375,7 @@
 }
 @media (max-width: 1050px) {
   .shell {
-    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-columns: 204px minmax(0, 1fr);
   }
   .sidebar {
     padding-inline: 10px;
@@ -1382,11 +1385,11 @@
     gap: 7px;
   }
   .brand strong {
-    font-size: 12px;
+    font-size: 11.5px;
   }
   .brand > svg {
-    width: 24px;
-    height: 24px;
+    width: 23px;
+    height: 23px;
   }
   .overviewHero {
     grid-template-columns: 1fr;
@@ -1467,18 +1470,24 @@
   .sidebar {
     position: static;
     height: auto;
-    padding: 18px 18px 10px;
+    padding: 18px 16px 10px;
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 13px;
+    gap: 10px;
     border-right: 0;
     border-bottom: 1px solid var(--line);
   }
   .brand {
     padding: 0;
+    gap: 8px;
+    min-width: 0;
+  }
+  .brand > svg {
+    width: 24px;
+    height: 24px;
   }
   .brand strong {
-    font-size: 14px;
+    font-size: 13px;
   }
   .globalNav {
     grid-column: 1/-1;

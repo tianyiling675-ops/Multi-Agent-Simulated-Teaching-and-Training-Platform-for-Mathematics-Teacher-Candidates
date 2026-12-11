@@ -515,4 +515,276 @@ describe.each(['sqlite', 'postgres'])('shared classroom tasks (%s)', (backend) =
       '比较两条直线并说明理由。',
     );
   });
+
+  it('analyzes a legacy ended session without prior classroomTasks and is idempotent on retry', async () => {
+    const f = await fixture(backend, false);
+    await f.store.update(f.owner, (state) => {
+      const session = state.sessions[f.session.id];
+      session.status = 'ended';
+      session.endedAt = session.createdAt;
+      session.seq = 4;
+      state.events[session.id] = [
+        {
+          id: 'leg_start',
+          sessionId: session.id,
+          seq: 1,
+          type: 'start',
+          clientEventId: 'leg_start',
+          actorType: 'teacher',
+          occurredAt: session.createdAt,
+          receivedAt: session.createdAt,
+          materialVersionId: session.materialVersionId,
+          payload: { from: 'ready', to: 'running' },
+          visibility: 'classroom',
+          schemaVersion: 1,
+        },
+        {
+          id: 'leg_q1',
+          sessionId: session.id,
+          seq: 2,
+          type: 'teacher_text',
+          clientEventId: 'leg_q1',
+          actorType: 'teacher',
+          occurredAt: session.createdAt,
+          receivedAt: session.createdAt,
+          materialVersionId: session.materialVersionId,
+          payload: { text: '请大家思考一次函数斜率 k 的几何意义。', intent: 'question' },
+          visibility: 'classroom',
+          schemaVersion: 1,
+        },
+        {
+          id: 'leg_s1',
+          sessionId: session.id,
+          seq: 3,
+          type: 'student_speech',
+          clientEventId: 'leg_s1',
+          actorType: 'student',
+          occurredAt: session.createdAt,
+          receivedAt: session.createdAt,
+          materialVersionId: session.materialVersionId,
+          payload: { studentId: 'lin', turnId: 'turn_leg_1', text: 'k 决定直线的倾斜程度。' },
+          visibility: 'classroom',
+          schemaVersion: 1,
+        },
+        {
+          id: 'leg_end',
+          sessionId: session.id,
+          seq: 4,
+          type: 'end',
+          clientEventId: 'leg_end',
+          actorType: 'teacher',
+          occurredAt: session.createdAt,
+          receivedAt: session.createdAt,
+          materialVersionId: session.materialVersionId,
+          payload: { from: 'running', to: 'ended' },
+          visibility: 'classroom',
+          schemaVersion: 1,
+        },
+      ];
+    });
+    const beforeEvents = (await f.service.getSession(f.session.id)).events;
+    const generate: TaskRecognizer = Object.assign(
+      async (context: TaskRecognitionContext) => ({
+        changes: context.events
+          .filter((e) => e.seq > context.fromSeq && e.type === 'teacher_text')
+          .map((e) => ({
+            action: 'start' as const,
+            eventId: e.id,
+            kind: 'question' as const,
+            instruction: e.text!,
+            assignments: { lin: 'think' as const, zhou: 'think' as const },
+            evidence: [{ eventId: e.id, quote: e.text! }],
+          })),
+        responses: [
+          {
+            eventIds: ['leg_s1'],
+            verdict: 'responds' as const,
+            evidenceIds: ['leg_q1', 'leg_s1'],
+          },
+        ],
+      }),
+      { verifyBatch: async (_ctx: unknown, changes: { eventId: string }[]) => changes.map((c) => c.eventId) },
+    );
+    const firstRun = await f.tasks.analyzeEnded(f.session.id, generate, signal());
+    expect(firstRun).toEqual({ processedBatches: 1, completed: true });
+    const view = await readClassroomTaskReview(f.store, f.owner, f.session.id);
+    expect(view.available).toBe(true);
+    expect(view.processing).toBe('current');
+    expect(view.processedSeq).toBe(4);
+    expect(view.feedback).toHaveLength(1);
+    expect(view.feedback[0].task).toMatchObject({
+      kind: 'question',
+      phase: 'closed',
+      startSeq: 2,
+      endSeq: 4,
+    });
+    expect(view.feedback[0].responses[0]).toMatchObject({ studentId: 'lin', verdict: 'responds' });
+    expect((await f.service.getSession(f.session.id)).events).toEqual(beforeEvents);
+
+    // Calling analyzeEnded again is a no-op once fully processed.
+    const secondRun = await f.tasks.analyzeEnded(f.session.id, generate, signal());
+    expect(secondRun).toEqual({ processedBatches: 0, completed: true });
+  });
+
+  it('completes tail events after an early session end without overlapping task boundaries', async () => {
+    const f = await fixture(backend);
+    const first = await f.say('先看第一条直线的斜率。');
+    await f.process();
+    const second = await f.say('接下来大家完成第二题的对比。');
+    const ended = await f.command('end');
+
+    await f.tasks.analyzeEnded(f.session.id, recognizer('start'), signal());
+    const view = await readClassroomTaskReview(f.store, f.owner, f.session.id);
+    expect(view.processing).toBe('current');
+    expect(view.feedback).toHaveLength(2);
+    expect(view.feedback[0].task).toMatchObject({
+      startSeq: first.event.seq,
+      endSeq: second.event.seq,
+      phase: 'closed',
+    });
+    expect(view.feedback[1].task).toMatchObject({
+      startSeq: second.event.seq,
+      endSeq: ended.event.seq,
+      phase: 'closed',
+    });
+  });
+
+  it('enforces ended state, busy lease, empty-speech guard, and lightweight readSession', async () => {
+    const f = await fixture(backend);
+    await expect(f.tasks.analyzeEnded(f.session.id, recognizer(), signal())).rejects.toMatchObject({
+      code: 'TASK_ANALYSIS_RUNNING',
+    });
+    await f.command('end');
+    await expect(f.tasks.analyzeEnded(f.session.id, recognizer(), signal())).rejects.toMatchObject({
+      code: 'TASK_EVIDENCE_INSUFFICIENT',
+    });
+
+    // Busy lease guard on a session with speech.
+    const f2 = await fixture(backend);
+    await f2.say('请思考函数的单调性。');
+    await f2.command('end');
+    await f2.store.update(f2.owner, (state) => {
+      const runtime = state.classroomTasks![f2.session.id];
+      runtime.token = 'active-worker';
+      runtime.until = Date.now() + 30_000;
+    });
+    await expect(f2.tasks.analyzeEnded(f2.session.id, recognizer(), signal())).rejects.toMatchObject({
+      code: 'TASK_ANALYSIS_BUSY',
+    });
+
+    const spy = vi.spyOn(f2.store, 'readSession');
+    const review = await readClassroomTaskReview(f2.store, f2.owner, f2.session.id);
+    expect(review.available).toBe(true);
+    expect(spy).toHaveBeenCalledWith(f2.owner, f2.session.id, {
+      includeMaterial: false,
+      includeAssets: false,
+    });
+  });
+
+  it('tolerates real-world LLM quirks (punctuation quotes, extra keys, mixed response turns) while rejecting forged quotes', async () => {
+    const f = await fixture(backend);
+    const q = await f.say('请大家思考：斜率 k 决定直线的什么特征？');
+    await f.store.update(f.owner, (state) => {
+      appendEvent(
+        state,
+        state.sessions[f.session.id],
+        randomUUID(),
+        'student_speech',
+        { studentId: 'lin', turnId: 'turn_a', text: '决定倾斜程度。' },
+        'student',
+      );
+      appendEvent(
+        state,
+        state.sessions[f.session.id],
+        randomUUID(),
+        'student_speech',
+        { studentId: 'lin', turnId: 'turn_b', text: '斜率越大越陡。' },
+        'student',
+      );
+    });
+    await f.command('end');
+
+    const quirky: TaskRecognizer = Object.assign(
+      async (context: TaskRecognitionContext) => {
+        const studentEvents = context.events.filter((e) => e.type === 'student_speech');
+        return {
+          note: 'extra-field-should-be-stripped',
+          changes: [
+            {
+              action: 'update', // Even without an active task, should cleanly start.
+              eventId: q.event.id,
+              kind: 'question',
+              instruction: '思考斜率 k 的几何意义',
+              assignments: { 小林: 'think', unknown_id: 'listen' },
+              // Slightly different punctuation/spaces from ASR text
+              evidence: [{ eventId: q.event.id, quote: '斜率k决定直线的什么特征' }],
+              planSegmentId: 'nonexistent_plan',
+              extraReason: 'ignored',
+            },
+          ],
+          responses: [
+            // Malformed mixed-turn response should degrade cleanly to 'unknown' instead of failing batch
+            {
+              eventIds: studentEvents.map((e) => e.id),
+              verdict: 'responds',
+              evidenceIds: [q.event.id],
+            },
+          ],
+        };
+      },
+      { verifyBatch: async (_ctx: unknown, changes: { eventId: string }[]) => changes.map((c) => c.eventId) },
+    );
+
+    const outcome = await f.tasks.analyzeEnded(f.session.id, quirky, signal());
+    expect(outcome).toEqual({ processedBatches: 1, completed: true });
+    const view = await readClassroomTaskReview(f.store, f.owner, f.session.id);
+    expect(view.processing).toBe('current');
+    expect(view.feedback).toHaveLength(1);
+    expect(view.feedback[0].task.assignments.lin).toBe('think');
+    expect(view.feedback[0].responses).toHaveLength(2);
+    expect(view.feedback[0].responses.every((r) => r.verdict === 'unknown')).toBe(true);
+  });
+
+  it('drops ungrounded changes on analyzeEnded retry while keeping grounded changes and ellipsis quotes', async () => {
+    const f = await fixture(backend);
+    const q1 = await f.say('请大家思考一次函数 y=kx+b 中斜率 k 的正负决定了直线的什么特征？');
+    const c1 = await f.command('call_on', { studentId: 'lin' });
+    const q2 = await f.say('非常好，大家继续总结规律。');
+    await f.command('end');
+
+    const mixed: TaskRecognizer = Object.assign(
+      async () => ({
+        changes: [
+          {
+            action: 'start',
+            eventId: q1.event.id,
+            kind: 'question',
+            instruction: '思考斜率 k 的正负含义',
+            assignments: { lin: 'think' },
+            evidence: [
+              { eventId: q1.event.id, quote: '一次函数y=kx+b……直线的什么特征' },
+              { eventId: c1.event.id, quote: '点名小林' },
+            ],
+          },
+          {
+            action: 'close',
+            eventId: q2.event.id,
+            kind: 'explanation',
+            instruction: '总结规律',
+            assignments: { lin: 'listen' },
+            evidence: [{ eventId: q2.event.id, quote: '完全改写的不存在引文' }],
+          },
+        ],
+        responses: [],
+      }),
+      { verifyBatch: async (_ctx: unknown, changes: { eventId: string }[]) => changes.map((c) => c.eventId) },
+    );
+
+    const outcome = await f.tasks.analyzeEnded(f.session.id, mixed, signal());
+    expect(outcome).toEqual({ processedBatches: 1, completed: true });
+    const view = await readClassroomTaskReview(f.store, f.owner, f.session.id);
+    expect(view.processing).toBe('current');
+    expect(view.feedback).toHaveLength(1);
+    expect(view.feedback[0].task.instruction).toBe('思考斜率 k 的正负含义');
+  });
 });

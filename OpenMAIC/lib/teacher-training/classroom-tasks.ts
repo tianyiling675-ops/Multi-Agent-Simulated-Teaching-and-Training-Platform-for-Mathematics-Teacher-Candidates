@@ -71,8 +71,23 @@ export function refreshTaskSnapshots(state: TrainingState, sessionId: string) {
   const ordered = taskEntries(state, sessionId)
     .filter((e) => e.kind === 'task')
     .sort((a, b) => a.effectiveSeq - b.effectiveSeq || a.revision - b.revision);
-  for (const entry of ordered)
-    if (entry.kind === 'task') runtime.tasks[entry.task.id] = structuredClone(entry.task);
+  for (const entry of ordered) {
+    if (entry.kind !== 'task') continue;
+    const existing = runtime.tasks[entry.task.id];
+    // Prevent an earlier premature program close (e.g. session end before tail analysis)
+    // from overwriting a newer revision that closed the task at an earlier boundary.
+    if (
+      existing &&
+      entry.source === 'program' &&
+      existing.phase === 'closed' &&
+      existing.endSeq !== null &&
+      entry.task.endSeq !== null &&
+      entry.task.endSeq > existing.endSeq &&
+      existing.version > entry.task.version
+    )
+      continue;
+    runtime.tasks[entry.task.id] = structuredClone(entry.task);
+  }
   for (const entry of taskEntries(state, sessionId))
     if (entry.kind === 'task' && entry.source === 'teacher')
       runtime.tasks[entry.task.id] = structuredClone(entry.task);

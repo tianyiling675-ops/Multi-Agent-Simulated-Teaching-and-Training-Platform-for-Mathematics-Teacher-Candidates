@@ -1,8 +1,8 @@
 .panel {
-  margin-block: 24px;
-  padding: 24px;
+  margin-block: 0;
+  padding: 16px;
   border: 1px solid var(--line, #dce3d8);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface, #fafbf7);
   color: var(--ink, #29483b);
   min-width: 0;
@@ -10,9 +10,59 @@
 .header {
   display: flex;
   justify-content: space-between;
-  gap: 24px;
+  gap: 16px;
   align-items: start;
-  margin-bottom: 24px;
+  margin-bottom: 14px;
+}
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block: 12px 4px;
+}
+.primaryBtn {
+  padding: 7px 14px;
+  border-radius: 7px;
+  border: 1px solid #2d644c;
+  background: #2d644c;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.primaryBtn:hover:not(:disabled) {
+  background: #24533f;
+}
+.primaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.secondaryBtn {
+  padding: 7px 12px;
+  border-radius: 7px;
+  border: 1px solid #c9d6c5;
+  background: #ffffff;
+  color: #29483b;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.secondaryBtn:hover:not(:disabled) {
+  background: #f0f3eb;
+}
+.secondaryBtn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.errorText {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: #fdf2f0;
+  border: 1px solid #ecc6bf;
+  color: #8f2d21;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .header h3 {
   margin: 5px 0 8px;

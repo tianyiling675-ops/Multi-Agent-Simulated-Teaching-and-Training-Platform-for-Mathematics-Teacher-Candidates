@@ -73,36 +73,36 @@ export interface StudentTaskReference {
   instruction: string;
   expectedAction: ExpectedAction;
 }
-export const taskAnalysisSchema = z
-  .object({
-    changes: z
-      .array(
-        z
-          .object({
-            action: z.enum(['start', 'update', 'close', 'uncertain']),
-            eventId,
-            kind: z.enum(taskKinds),
-            instruction: z.string().trim().min(1).max(600),
-            assignments: taskAssignmentsSchema,
-            evidence: z.array(taskEvidenceSchema).min(1).max(12),
-            planSegmentId: eventId.nullable().optional(),
-          })
-          .strict(),
-      )
-      .max(24),
-    responses: z
-      .array(
-        z
-          .object({
-            eventIds: z.array(eventId).min(1).max(24),
-            verdict: z.enum(['responds', 'partial', 'off_topic', 'unknown']),
-            evidenceIds: z.array(eventId).min(1).max(24),
-          })
-          .strict(),
-      )
-      .max(24),
-  })
-  .strict();
+const modelEvidenceSchema = z.object({
+  eventId,
+  quote: z.string().trim().min(1).max(1000),
+});
+export const taskAnalysisSchema = z.object({
+  changes: z
+    .array(
+      z.object({
+        action: z.enum(['start', 'update', 'close', 'uncertain']),
+        eventId,
+        kind: z.enum(taskKinds),
+        instruction: z.string().trim().min(1).max(600),
+        assignments: z.record(z.string(), z.enum(expectedActions)).default({}),
+        evidence: z.array(modelEvidenceSchema).min(1).max(12),
+        planSegmentId: z.string().trim().max(100).nullable().optional(),
+      }),
+    )
+    .max(24)
+    .default([]),
+  responses: z
+    .array(
+      z.object({
+        eventIds: z.array(eventId).min(1).max(24),
+        verdict: z.enum(['responds', 'partial', 'off_topic', 'unknown']),
+        evidenceIds: z.array(eventId).max(24).default([]),
+      }),
+    )
+    .max(24)
+    .default([]),
+});
 export type TaskAnalysis = z.infer<typeof taskAnalysisSchema>;
 export const taskCorrectionSchema = z
   .object({

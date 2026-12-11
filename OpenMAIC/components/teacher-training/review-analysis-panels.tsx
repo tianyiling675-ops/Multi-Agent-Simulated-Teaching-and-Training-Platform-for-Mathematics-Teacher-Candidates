@@ -30,7 +30,7 @@ import {
   reviewFeedbackLabels,
   reviewRubricVersion,
 } from '@/lib/teacher-training/review-rubric';
-import { ClassroomTaskReview } from './classroom-task-review';
+import { ClassroomTaskReview, type ClassroomTaskReviewData } from './classroom-task-review';
 import { FaceReviewPanel } from './face-review-panel';
 import { RehearsalComparison } from './rehearsal-comparison';
 import { StudentRuntimeHistory } from './student-runtime-history';
@@ -38,6 +38,7 @@ import type { useReviewReport } from './use-review-report';
 import styles from './review-dashboard.module.css';
 
 export type ReviewRightTab = 'tasks' | 'st' | 'questions' | 'rubric' | 'transcript';
+export type TaskLoadStatus = 'loading' | 'ready' | 'unavailable' | 'error';
 
 const TASK_COLORS: Record<string, string> = {
   explanation: '#2d644c',
@@ -62,7 +63,11 @@ export function ReviewAnalysisPanels({
   st,
   questions,
   taskCross,
-  tasksEndpointAvailable,
+  taskStatus,
+  taskError,
+  taskView,
+  onRetryTasks,
+  onTaskViewUpdated,
   reports,
   report,
   activeTab,
@@ -88,7 +93,11 @@ export function ReviewAnalysisPanels({
   st: STAnalysis;
   questions: QuestionAnalysis;
   taskCross: TaskCrossSummary;
-  tasksEndpointAvailable: boolean;
+  taskStatus: TaskLoadStatus;
+  taskError?: string;
+  taskView?: ClassroomTaskReviewData;
+  onRetryTasks(): void;
+  onTaskViewUpdated(next: ClassroomTaskReviewData): void;
   reports: ReturnType<typeof useReviewReport>;
   report: ReviewReport | null;
   activeTab: ReviewRightTab;
@@ -408,17 +417,28 @@ export function ReviewAnalysisPanels({
                 </table>
               </div>
             </>
-          ) : (
-            <p className={styles.band}>
-              {tasksEndpointAvailable
-                ? '本轮尚无自动识别的课堂任务，或后台任务模型未配置。结束轮次后可在下方依据原始教师发言补记任务。'
-                : '当前环境未启用独立后台课堂任务识别服务，左侧中轨已自动基于课堂发言意图分段；S-T 结构、提问追问、量表诊断与课堂文本均已完整可用。'}
+          ) : taskStatus === 'loading' ? (
+            <p className={styles.band} role="status">
+              正在读取本轮课堂任务…
             </p>
-          )}
+          ) : taskStatus === 'unavailable' ? (
+            <p className={styles.band}>
+              当前环境未启用独立后台课堂任务识别服务，左侧中轨已自动基于课堂发言意图分段；S-T 结构、提问追问、量表诊断与课堂文本均已完整可用。
+            </p>
+          ) : taskStatus === 'error' ? (
+            <p className={styles.band} role="alert">
+              {taskError || '课堂任务暂时无法读取，请稍后重试。'}{' '}
+              <button type="button" className={styles.link} onClick={onRetryTasks}>
+                重新读取
+              </button>
+            </p>
+          ) : null}
 
-          {tasksEndpointAvailable && (
+          {taskStatus === 'ready' && (
             <ClassroomTaskReview
               detail={detail}
+              initialView={taskView}
+              onViewUpdated={onTaskViewUpdated}
               onChanged={onTasksChanged}
               onEvidence={onEvidenceId}
             />

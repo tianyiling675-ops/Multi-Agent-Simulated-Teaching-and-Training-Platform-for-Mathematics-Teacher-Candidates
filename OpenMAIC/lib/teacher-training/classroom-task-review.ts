@@ -113,7 +113,12 @@ export async function readClassroomTaskReview(
   sessionId: string,
   query = new URLSearchParams(),
 ) {
-  const state = await store.read(owner);
+  const state = store.readSession
+    ? await store.readSession(owner, sessionId, {
+        includeMaterial: false,
+        includeAssets: false,
+      })
+    : await store.read(owner);
   if (!Object.hasOwn(state.sessions, sessionId))
     throw new TrainingError('NOT_FOUND', '课堂不存在或不属于当前使用者。', 404);
   const runtime = state.classroomTasks?.[sessionId];
@@ -142,13 +147,13 @@ export async function readClassroomTaskReview(
     revision: runtime?.revision ?? 0,
     next: entries.at(-1)?.revision ?? after,
     more: (entries.at(-1)?.revision ?? after) < watermark,
-    processing: runtime
+    processing: (runtime
       ? runtime.attempts >= 3
         ? 'failed'
         : runtime.processedSeq < runtime.desiredSeq
           ? 'pending'
           : 'current'
-      : 'unavailable',
+      : 'unavailable') as 'failed' | 'pending' | 'current' | 'unavailable',
     processedSeq: runtime?.processedSeq ?? 0,
     observedFromSeq: runtime?.observedFromSeq ?? 0,
     desiredSeq: runtime?.desiredSeq ?? 0,
