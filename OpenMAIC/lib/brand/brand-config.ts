@@ -23,7 +23,7 @@ export interface BrandConfig {
   themeColor: string;
 }
 
-export const PRODUCT_NAME_LINES = ['基于虚拟学生反馈的', '课堂试讲与教学评测系统'] as const;
+export const PRODUCT_NAME_LINES = ['基于全双工多智能体模拟的', '课堂试讲与教学评测系统'] as const;
 export const PRODUCT_NAME = PRODUCT_NAME_LINES.join('');
 
 /** The default brand: the product itself, with no vendor overrides. */

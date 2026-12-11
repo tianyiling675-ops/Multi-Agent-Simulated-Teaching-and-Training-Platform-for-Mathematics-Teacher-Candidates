@@ -1,12 +1,12 @@
 <svg
   xmlns="http://www.w3.org/2000/svg"
-  width="240"
+  width="272"
   height="56"
-  viewBox="0 0 240 56"
+  viewBox="0 0 272 56"
   role="img"
   aria-labelledby="title"
 >
-  <title id="title">基于虚拟学生反馈的课堂试讲与教学评测系统</title>
+  <title id="title">基于全双工多智能体模拟的课堂试讲与教学评测系统</title>
   <g
     transform="translate(0 10) scale(1.5)"
     fill="none"
@@ -21,7 +21,7 @@
     />
   </g>
   <g fill="#233d34" font-family="Noto Serif SC, SimSun, serif" font-size="18" font-weight="600">
-    <text x="48" y="23">基于虚拟学生反馈的</text>
+    <text x="48" y="23">基于全双工多智能体模拟的</text>
     <text x="48" y="49">课堂试讲与教学评测系统</text>
   </g>
 </svg>
